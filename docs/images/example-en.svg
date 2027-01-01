@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="386" viewBox="0 0 1200 386"><title>Goal mode in practice   /   Tiered billing</title>
+<style>text{font-family:"Segoe UI","Microsoft YaHei",sans-serif}</style>
+<rect x="0" y="0" width="1200" height="386" rx="0" fill="#f3f7f5" stroke="none" stroke-width="2"/>
+<text x="34" y="55" text-anchor="start" font-size="32" font-weight="700" fill="#0a3139">Goal mode in practice   /   Tiered billing</text>
+<text x="36" y="92" text-anchor="start" font-size="21" font-weight="500" fill="#305866">One WorkBuddy session with a challenge held back until round two.</text>
+<rect x="35" y="125" width="350" height="226" rx="16" fill="#ffeadc" stroke="none" stroke-width="2"/>
+<text x="58" y="168" text-anchor="start" font-size="21" font-weight="650" fill="#994118">Round 1   /   Revise</text>
+<text x="58" y="235" text-anchor="start" font-size="50" font-weight="700" fill="#994118">2 / 3</text>
+<text x="58" y="282" text-anchor="start" font-size="21" font-weight="600" fill="#0a3139">Base total correct</text>
+<text x="58" y="319" text-anchor="start" font-size="20" font-weight="500" fill="#365967">610 fen  +  pending test</text>
+<path d="M393 236h20" stroke="#067361" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<path d="M405 229l8 7 -8 7" stroke="#067361" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<rect x="425" y="125" width="350" height="226" rx="16" fill="#ffffff" stroke="none" stroke-width="2"/>
+<text x="448" y="168" text-anchor="start" font-size="21" font-weight="650" fill="#0a3139">Round 2   /   Review</text>
+<text x="448" y="235" text-anchor="start" font-size="50" font-weight="700" fill="#0a3139">599 fen</text>
+<text x="448" y="282" text-anchor="start" font-size="21" font-weight="600" fill="#0a3139">Add 84 units separately</text>
+<text x="448" y="319" text-anchor="start" font-size="20" font-weight="500" fill="#365967">7 + 30 + 50 + 64 × 8</text>
+<path d="M783 236h20" stroke="#067361" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<path d="M795 229l8 7 -8 7" stroke="#067361" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<rect x="815" y="125" width="350" height="226" rx="16" fill="#ccf4e9" stroke="none" stroke-width="2"/>
+<text x="838" y="168" text-anchor="start" font-size="21" font-weight="650" fill="#067361">Codex   /   Accepted</text>
+<text x="838" y="235" text-anchor="start" font-size="50" font-weight="700" fill="#067361">3 / 3</text>
+<text x="838" y="282" text-anchor="start" font-size="21" font-weight="600" fill="#0a3139">Original results preserved</text>
+<text x="838" y="319" text-anchor="start" font-size="20" font-weight="500" fill="#365967">610 base  ·  599 challenge</text>
+</svg>

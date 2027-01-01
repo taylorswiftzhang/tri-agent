@@ -1,6 +1,31 @@
 # Tri-Agent 版本说明
 
-[中文指南](README.md) · [English guide](README.en.md) · [v3.3.0](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.3.0)
+[中文指南](README.md) · [English guide](README.en.md) · [v3.5.1](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.5.1)
+
+## 3.5.1 · 选择执行端与目标模式
+
+首次公开 3.4.0 和 3.5.0 的本机改动。由用户选择豆包电脑版或 WorkBuddy Code 执行，Antigravity 复核，Codex 逐项验收。参阅[双入口配置](README.md#选择执行端)和[目标模式示例](README.md#目标模式)。
+
+从 3.3.0 升级时请重新登记执行会话。原 Antigravity 3.3.0 接收器可以保留。旧 Harness 接收器仅作为离线测试样本保存在 tests/legacy-dsh。
+
+- 豆包接收 JSON 材料时，采用语义等价的 Unicode 转义，避免桌面端渲染时丢失嵌套引号。仍逐字核实发出的完整请求和唯一票号。
+- 识别位于长请求和回复之间的独立“展开全部”控件，拒绝多余消息、重复票号、重复字段和错误定位的完成按钮。
+- 增加目标模式用法与独立复算说明。WorkBuddy 模型配置、Antigravity 侧边接收器和验收规则沿用原版本。
+
+## 3.5.0 · 双入口本机版
+
+- 新任务可选豆包电脑版「工作」或 WorkBuddy Code。沿用 Codex 主控和原 Antigravity 复核。缺少选择时先询问，不能改派。
+- 两个入口使用 DeepSeek V4.1 Flash 的最高档。WorkBuddy 检查官方 CLI 的 max 档位，豆包确认可见选择器显示「最高」。不提供自动降档。
+- 项目可以为两端分别保存会话。新目标可以单选其中一个，续做保留原应用和会话。导出前再次核对宿主、型号和文件。
+- 豆包由原对话在本机窗口内提交与收取，要求非最小化、空草稿和唯一可识别的已有对话。针对提交后切换会话、模型变化、登记冲突和过期任务增加阻断处理。
+
+## 3.4.0 · WorkBuddy Code 本机版
+
+- 将实现方改为腾讯官方 WorkBuddy Code 中国站的 `deepseek-v4.1-flash`，保留 Codex 决策和 Antigravity 3.3.0 桌面接收器。
+- 新目标可以使用 `workbuddy` 键。支持独立会话的创建、续接、项目绑定和恢复，旧执行会话只保留查询与解绑。
+- 同时核对会话、请求模型、助手实际响应与用量字段。拒收付费变体、混合模型和证据不足的结果。执行端通过本机管道接单，任务不会投递到旧的 Harness 接收器。
+- 文本材料由本地文件模块校验并提交。首次轮询之前若文件或答复发生变化，拒绝沿用原验收结果。
+- 验收与运行限制见 [使用说明](README.md)。3.3.0 及更早版本的接收器和示例仅作为历史记录。
 
 ## 3.3.0
 

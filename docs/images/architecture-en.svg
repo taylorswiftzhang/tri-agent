@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="528" viewBox="0 0 1200 528"><title>One goal, one executor</title>
+<style>text{font-family:"Segoe UI","Microsoft YaHei",sans-serif}</style>
+<rect x="0" y="0" width="1200" height="528" rx="0" fill="#06252d" stroke="none" stroke-width="2"/>
+<text x="36" y="60" text-anchor="start" font-size="36" font-weight="700" fill="#fff6e4">One goal, one executor</text>
+<text x="36" y="99" text-anchor="start" font-size="22" font-weight="500" fill="#c2dbdc">Choose either app for DeepSeek V4.1 Flash at maximum reasoning effort.</text>
+<text x="1020" y="57" text-anchor="start" font-size="21" font-weight="750" fill="#5fe6ce">TRI-AGENT</text>
+<text x="1084" y="93" text-anchor="start" font-size="18" font-weight="500" fill="#c2dbdc">v3.5.1</text>
+<path d="M36 125 H1164" stroke="#29505a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<text x="36" y="167" text-anchor="start" font-size="19" font-weight="700" fill="#5fe6ce">01   DISPATCH</text>
+<text x="311" y="167" text-anchor="start" font-size="19" font-weight="700" fill="#5fe6ce">02   CHOOSE ONE</text>
+<text x="680" y="167" text-anchor="start" font-size="19" font-weight="700" fill="#5fe6ce">03   REVIEW</text>
+<text x="966" y="167" text-anchor="start" font-size="19" font-weight="700" fill="#5fe6ce">04   VERIFY</text>
+<path d="M236 282H270V232H305 M270 282V347H305 M607 232H641V347H607 M641 282H674 M904 282H959" stroke="#5fe6ce" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<path d="M297 225l8 7 -8 7" stroke="#5fe6ce" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<path d="M297 340l8 7 -8 7" stroke="#5fe6ce" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<path d="M666 275l8 7 -8 7" stroke="#5fe6ce" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<path d="M951 275l8 7 -8 7" stroke="#5fe6ce" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<rect x="36" y="224" width="200" height="116" rx="16" fill="#fff6e4" stroke="none" stroke-width="2"/>
+<text x="136" y="279" text-anchor="middle" font-size="25" font-weight="700" fill="#0a3139">Codex</text>
+<text x="136" y="310" text-anchor="middle" font-size="18" font-weight="500" fill="#0a3139">Define the tests</text>
+<rect x="311" y="187" width="296" height="90" rx="16" fill="#ffc193" stroke="none" stroke-width="2"/>
+<text x="459" y="229" text-anchor="middle" font-size="25" font-weight="700" fill="#0a3139">Doubao Desktop</text>
+<text x="459" y="260" text-anchor="middle" font-size="18" font-weight="500" fill="#0a3139">Work · Local PC</text>
+<rect x="311" y="302" width="296" height="90" rx="16" fill="#ffc193" stroke="none" stroke-width="2"/>
+<text x="459" y="344" text-anchor="middle" font-size="25" font-weight="700" fill="#0a3139">WorkBuddy Code</text>
+<text x="459" y="375" text-anchor="middle" font-size="18" font-weight="500" fill="#0a3139">Tencent CLI · max</text>
+<rect x="680" y="224" width="224" height="116" rx="16" fill="#5fe6ce" stroke="none" stroke-width="2"/>
+<text x="792" y="279" text-anchor="middle" font-size="25" font-weight="700" fill="#0a3139">Antigravity</text>
+<text x="792" y="310" text-anchor="middle" font-size="18" font-weight="500" fill="#0a3139">Read-only review</text>
+<rect x="966" y="224" width="198" height="116" rx="16" fill="#fff6e4" stroke="none" stroke-width="2"/>
+<text x="1065" y="279" text-anchor="middle" font-size="25" font-weight="700" fill="#0a3139">Codex</text>
+<text x="1065" y="310" text-anchor="middle" font-size="18" font-weight="500" fill="#0a3139">Retest each item</text>
+<path d="M1065 340V414H251V286" stroke="#ff975b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="8 7"/>
+<path d="M244 294l7 -8 7 8" stroke="#ff975b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<text x="270" y="463" text-anchor="start" font-size="22" font-weight="700" fill="#ff975b">Revise in the same chat with a failing case</text>
+<rect x="866" y="437" width="298" height="52" rx="26" fill="#5fe6ce" stroke="none" stroke-width="2"/>
+<text x="1015" y="471" text-anchor="middle" font-size="21" font-weight="700" fill="#0a3139">Pass all → Report</text>
+<path d="M1143 340V432" stroke="#5fe6ce" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+<path d="M1136 425l7 7 7 -7" stroke="#5fe6ce" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="none"/>
+</svg>

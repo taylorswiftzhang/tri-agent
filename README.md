@@ -1,142 +1,134 @@
-![Tri-Agent 桌面协作，三个相连的按键代表调度、实现与复核](docs/images/tri-agent.webp)
+![Tri-Agent · Windows 桌面协作](docs/images/tri-agent.webp)
 
-[English](README.en.md)　·　[安装指南](#安装)　·　[下载 v3.3.0](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.3.0)　·　[离线测试](#离线测试)　·　[MIT](LICENSE)
+# Tri-Agent 3.5.1
 
-**Tri-Agent 让 Codex 在 Windows 上协调两个已有的桌面对话。** 你给出目标和验收条件，DeepSeek Harness 动手实现，Antigravity 独立复核，Codex 复测后决定通过、返工或暂停。
+[English](README.en.md) · [下载安装](#安装与升级) · [选择执行端](#选择执行端) · [目标模式](#目标模式) · [更新记录](CHANGELOG.md) · [MIT](LICENSE)
 
-![Codex 通过两个本地接收器分别向 DeepSeek Harness 派发实现任务、向 Antigravity 发起只读复核，再独立验收。](docs/images/architecture-zh.png)
+在 Codex 里提出目标，**自己选豆包电脑版或 WorkBuddy Code** 来运行 DeepSeek V4.1 Flash。Antigravity 在指定对话里只读复核，Codex 独立复测。若有一项没通过，Codex 把可复现的反例交回原会话，修订后再验。
 
-两个应用沿用各自已登录的账号，回复保存在你指定的对话中。日常派发不模拟键鼠，也不用复制启动语。默认按顺序执行，互不依赖的任务可以并行，写入范围应当分开。
+**[首次安装下载完整源码](https://github.com/taylorswiftzhang/tri-agent/archive/refs/tags/v3.5.1.zip)**　·　[已有本地市场，下载插件 ZIP](https://github.com/taylorswiftzhang/tri-agent/releases/download/v3.5.1/tri-agent-3.5.1.zip)　·　[查看本次发布与校验值](https://github.com/taylorswiftzhang/tri-agent/releases/tag/v3.5.1)
 
-## 一次返工示例
+## 选择执行端
 
-要求 `positive_total` 只累加正整数。第一版直接对整个列表求和，遇到负数就会出错。复核时可以用同一个反例说明问题，再让 Codex 用原验收条件检查修复结果。
+安装并[登记会话](#首次绑定与检查)后，复制下面任意一句到 Codex。公开插件的技能名是 `$tri-agent:tri-dispatch`。如果本机另装了同版全局技能，也可以用 `$tri-agent`。
 
-![离线 Python 示例。输入负三、二、五时，直接求和得到四。过滤掉负三后，结果为七。](docs/images/example-zh.png)
+| 你想做什么 | 直接对 Codex 说 |
+| --- | --- |
+| 先自己选 | `用 $tri-agent:tri-dispatch，先让我选豆包或 WorkBuddy。检查选中的会话和 Antigravity，暂不派发。` |
+| 选豆包 | `用 $tri-agent:tri-dispatch，这次选豆包。只读 notes.txt，写一份不超过 200 字的摘要到 summary.txt，逐项核对数字。` |
+| 选 WorkBuddy | `用 $tri-agent:tri-dispatch，这次选 WorkBuddy。只改 calc.py，修复负数漏算，让 Antigravity 复核，你运行测试验收。` |
 
-上图的两组结果由 Python 离线计算。要在真实会话中试用，请先[完成安装](#安装)，再用两个桌面应用打开同一个测试目录。各发一条消息保存会话，分别命名为“样例实现”和“样例审核”。然后把下面这段任务交给 Codex。
+**每个新目标选一次。** 不点名应用时，Codex 先问你，即使项目只绑定了一端。项目可以记住两个执行会话和一个复核会话。返工和恢复沿用原应用、原会话和原验收标准。换端要先核实旧任务，再另开目标。要比较两端，请分成两个目标，分别指定输出文件。
+
+![Codex 拆解验收条件，豆包或 WorkBuddy 二选一执行，Antigravity 复核，Codex 实测后决定交付或退回原会话](docs/images/architecture-zh.png)
+
+|  | 豆包电脑版 | WorkBuddy Code |
+| --- | --- | --- |
+| 适合 | 希望在已有的「工作」对话里继续 | 希望用独立命令行会话，不依赖桌面输入框 |
+| 入口 | Windows 客户端「工作」→「本地电脑」 | 腾讯官方 Code CLI 中国站，独立于 WorkBuddy 桌面聊天 |
+| 最高推理档 | 选择器须显示 **DeepSeek V4.1 Flash 最高**，「高」不能通过检查 | `--model deepseek-v4.1-flash --effort max`，核对协商结果、返回型号和用量 |
+| 运行条件 | 已有编号的对话、空白输入框、菜单收起、窗口不最小化 | 已完成 CLI 登录，账号支持对应型号和档位 |
+
+两端都不会自动降档、换端或回退到 DeepSeek Harness。豆包依据可见选择器核对型号，无法独立证明服务端路由或计费。每次调用可能消耗平台额度。
+
+## 目标模式
+
+写清**结果、改动范围、可复测的标准**。下面的示例可以在空白测试项目中运行。将「豆包」替换成「WorkBuddy」即可换入口。
 
 ```text
-用 $tri-agent:tri-dispatch，指定 DeepSeek Harness 的“样例实现”和 Antigravity 的“样例审核”。
-让 DeepSeek 只修改 calc.py，实现 positive_total(values)，只累加正整数。
-让 Antigravity 只读复核，找出反例和对应代码位置。
-由 Codex 独立测试。空列表和全负数列表返回 0，[-3, 2, 5] 返回 7，原列表不变。
-如果不通过，说明失败的输入、实际值和期望值，限定修改范围后再派发。
-修复后重新复核和测试，通过后汇总证据。遇到阻塞先暂停并说明原因。
+用 $tri-agent:tri-dispatch 目标模式，这次选豆包，Flash 最高档。
+只允许新建或修改 calc.py，实现 Python 函数 total(values)，返回整数列表的和。
+验收条件为 total([]) == 0、total([-2, 3]) == 1、total([0, 5, 5]) == 10。
+让 Antigravity 每轮只读复核。Codex 先检查代码，再在本地独立测试这三项。
+没通过就把失败输入、实际值和预期值交回原会话修复，保留已通过的行为。
+最多 3 轮。全部通过后导出验收报告，达到上限仍未通过就暂停并列出阻碍。
+不要接管鼠标、键盘或剪贴板。
 ```
 
-持续验收需要保持 Codex 主会话运行。中断后可以按流程编号恢复。
+1. **派发**。Codex 记录流程编号、验收条件、会话和文件范围。DeepSeek 交付后，插件先核对回执和文件，再交给 Antigravity。
+2. **复核和验收**。Antigravity 检查交付内容，Codex 独立运行测试或复算。只有每项通过、没有遗留问题且文件与快照一致，才能确认当前结果达标。
+3. **返工或暂停**。未达标就带反例修订，再次复核。删除示例中的轮数限制可持续迭代，默认没有固定上限。触及上限仍可验收，继续返工需要你明确追加轮数。单独恢复复核也计一轮。
 
-## 新版使用示例
+保持 **Codex 主会话运行**，并让所选执行端和 Antigravity 保持就绪。关闭主会话后不会自行作出验收决定。送达不明、材料改变、权限不足或无法继续时，先暂停核实。超时不能证明旧任务已停止。
 
-不记得流程编号时，可以直接让 Codex 查找。只想查看状态时，请说明“只检查，不派发”。
-
-| 你可以这样说 | 插件做什么 |
+| 后续操作 | 可以这样说 |
 | --- | --- |
-| 用 $tri-agent 检查安装和在线状态，不发消息 | 比对接收器文件、Node 路径和心跳，区分已安装与已加载 |
-| 查一下“示例项目”最近没完成的目标 | 按项目和进度筛选，显示当前轮次、剩余额度和建议的下一步 |
-| 继续上次的文字修订，保留原标准 | 引用上次有效稿，放在独立的只读文件里，按原条件复核 |
-| 重新核对交付物并导出简版验收报告 | 对照原回执和文件快照，生成不含任务正文、路径和会话标识的 Markdown 报告 |
+| 查进度 | 列出这个项目未完成的目标、编号和当前轮次，只查状态，不派发。 |
+| 暂停 | 暂停目标〈编号〉的后续派发，核对已经在运行的任务。 |
+| 继续 | 恢复目标〈编号〉，先核对原任务、回执和文件，保留原标准，不重复发送。 |
+| 追加轮数 | 允许目标〈编号〉的总上限从 3 轮增至 5 轮，继续原流程。 |
+| 导出 | 核对目标〈编号〉当前交付物，验收通过后导出简版 Markdown 报告。 |
 
-在 PowerShell 中完成下方安装并设置 `$scripts` 后，可以运行这些只读命令。
+### 实测中的一次返工
 
-```powershell
-python -I -B -X utf8 "$scripts\doctor.py" --offline
-python -I -B -X utf8 "$scripts\doctor.py"
-python -I -B -X utf8 "$scripts\overview.py" --unfinished --limit 5
-python -I -B -X utf8 "$scripts\overview.py" --diagnose
-```
+![WorkBuddy 初轮通过两项，补交独立挑战后通过三项，原始合计保持不变](docs/images/example-zh.png)
 
-`--offline` 仅比较安装文件。检查不同位置的接收器可指定 `--dsh-dir` 或 `--agy-dir`。默认运行还会检查心跳，`installed` 和 `ready` 分别表示文件已匹配、两端已加载对应运行版本。查看历史不会自动继续任务。需要重绑或解绑时，请明确指定项目、应用和原会话，原对话会保留。
+用同一组分段计费数据分别跑了两个目标，两个入口算出的基础合计都是 **610 分**。WorkBuddy 首轮刻意保留一道盲测，Antigravity 指出缺项。Codex 追加用量 84，原会话补交 **599 分**，独立复算为 `7 + 30 + 50 + 64 × 8`。挑战费用单列，基础合计不变。豆包首轮答对，但旧版未确认完整回复。3.5.1 修复折叠长消息的识别后，原流程补交并通过复核。
 
-## 从旧版升级
+## 安装与升级
 
-先让正在进行的任务结束，记下流程编号，备份原有插件目录和两个桌面接收器。保留本地队列和各项目里的 `.tri-agent/`。这些目录包含恢复所需的记录，请勿随插件一同上传。
-
-1. 将完整源码解压到独立目录。按下方说明更新 Codex 插件市场和插件。保留原有的全局技能或市场名称时，请核对它实际指向的目录。
-2. 更新 Antigravity 的 `sidecar.mjs` 和 `receiver.mjs`，保留自己在 `sidecar.json` 设置的 Node 路径。在 DeepSeek Harness 中更新已登记的插件目录，保留原有授权。不要同时运行新旧两个副本。
-3. 在两个应用下次正常启动后执行[健康检查](#4-检查和试用)。两个接收器都应报告 `ready: true` 和 `receiver_version: "3.3.0"`。旧接收器的版本可能显示为 `null`。
-4. 对已有流程先查询原编号。旧任务缺少必要的历史证据时，请核对会话、交付文件和原任务，避免重复投递。需要回退时，先停止新派发并核对在途任务，再恢复对应备份。
-
-[查看版本说明](CHANGELOG.md)　·　[直接使用独立插件包](https://github.com/taylorswiftzhang/tri-agent/releases/download/v3.3.0/tri-agent-desktop-3.3.0.zip)
-
-## 安装
-
-适用于 Windows 10/11。准备 Python 3.9+、Node.js 22+、支持本地插件市场的 Codex，以及已登录的 Antigravity App 和 DeepSeek Harness 桌面版。以下步骤均在同一个 Windows 用户下完成。
+需要 Windows、支持本地插件市场的 Codex、Python 3.9+ 和 Node.js 22+。三方目标模式还需 Antigravity 桌面端和至少一个执行端。可以只配置所选入口，日后再添加另一个。
 
 ### 1. 安装 Codex 插件
 
-在 PowerShell 中执行：
+解压[完整源码 ZIP](https://github.com/taylorswiftzhang/tri-agent/archive/refs/tags/v3.5.1.zip) 到固定目录。在含 `.agents` 和 `plugins` 的根目录打开 PowerShell。独立插件 ZIP 只含插件目录的内容，供已有本地市场的用户更新。
 
 ```powershell
-git clone https://github.com/taylorswiftzhang/tri-agent.git
-Set-Location tri-agent
 codex plugin marketplace add .
 codex plugin add tri-agent@tri-agent-community
+codex plugin list -m tri-agent-community
 $scripts = (Resolve-Path .\plugins\tri-agent\skills\tri-dispatch\scripts).Path
 ```
 
-也可以在 [Releases](https://github.com/taylorswiftzhang/tri-agent/releases) 下载完整的 **Source code (zip)**，解压后在包含 `.agents` 的仓库根目录运行最后三行。独立插件 ZIP 仅含插件目录，供已有本地市场使用。保留安装时使用的目录。
+**从旧版升级**时，先核对并结束在途任务，备份原市场目录。更新原市场中的整个 `plugins/tri-agent` 目录，避免叠加旧接收器。通过 Codex 插件管理器重新安装该市场的 Tri-Agent，确认启用版本为 `3.5.1`，再开新会话。旧 Harness 会话只供查询或解绑，需为新的执行端单独登记。保留现有项目记录和已经启用的 Antigravity 3.3.0 接收器。
 
-### 2. 接入 Antigravity
+### 2. 配置所选入口
 
-请先查看 [Sidecar 代码](plugins/tri-agent/skills/tri-dispatch/scripts/receivers/antigravity/) 及 [Google 的 Sidecar 说明](https://antigravity.google/docs/sidecars/)，再用 PowerShell 复制接收器文件。
+**豆包电脑版**　用运行插件的 Python 安装依赖。打开「工作」下已有的本地电脑对话，选好最高档，清空输入框，首次绑定只保留一个可见的豆包主窗口。可以切回 Codex，保持豆包未最小化。
 
 ```powershell
-$dest = Join-Path $HOME '.gemini\config\sidecars\tri-agent-desktop'
-if (Test-Path -LiteralPath $dest) { throw '已有同名接收器。请先核对版本，避免覆盖。' }
-New-Item -ItemType Directory -Path $dest | Out-Null
-Copy-Item -Path "$scripts\receivers\antigravity\*" -Destination $dest
-(Get-Command node).Source
+python -m pip install pywin32 comtypes psutil
 ```
 
-确认目标目录里 `sidecar.json` 的 `command` 与 Node.js 可执行文件路径一致，默认是 `C:\Program Files\nodejs\node.exe`。在 Antigravity 的「自动化」里启用 **Tri-Agent 桌面接单**。该适配器由桌面端托管，核对官方 `agentapi.bat` 与标准安装路径后投递到指定旧会话。非默认安装或官方包装脚本变化可能使其显示离线。
+**WorkBuddy Code**　固定使用腾讯官方 `2.192.0`。在同一 PowerShell 会话中安装，首次登录请切到独立空白目录，执行最后一行并选择中国站，按[官方说明](https://www.codebuddy.cn/docs/cli/quickstart)完成账号授权后退出交互。首次登录可能打开浏览器。
 
-### 3. 接入 DeepSeek Harness
+```powershell
+$runtime = Join-Path $env:LOCALAPPDATA 'tri-agent\runtimes\workbuddy-code-2.192.0'
+npm install --prefix $runtime --ignore-scripts --no-audit --no-fund --save-exact @tencent-ai/codebuddy-code@2.192.0
+node "$runtime\node_modules\@tencent-ai\codebuddy-code\bin\codebuddy"
+```
 
-在桌面端打开「插件 → 添加插件 → 安装第三方插件」，选择以下本地目录并启用：
+### 3. 启用 Antigravity 复核
+
+已有可用的 3.3.0 Sidecar 可跳过本步。首次安装将 `$scripts\receivers\antigravity` 内的三个文件复制到新建的 `%USERPROFILE%\.gemini\config\sidecars\tri-agent-desktop`。核对 `sidecar.json` 中的 `command` 指向本机 `node.exe`，在 Antigravity 自动化中启用该 Sidecar。不要覆盖其他接收器。选择一个能读取测试项目的复核对话。
+
+## 首次绑定与检查
+
+把下面的项目名和标题换成自己的。也可以附截图标出 Antigravity 会话，重名时让 Codex 核对目录和编号。
 
 ```text
-plugins\tri-agent\skills\tri-dispatch\scripts\receivers\deepseek
+用 $tri-agent:tri-dispatch，把当前目录登记为「计费测试」。
+绑定我指定的豆包工作对话和 Antigravity 的「计费复核」会话。
+先检查是否就绪，只登记和预检，不发送模型任务。
 ```
 
-接收器依赖 Host 的会话服务，使用默认 `%USERPROFILE%\.dsh`。若应用提示重启，请先完成当前任务。两个接收器都需要单独启用。桌面扩展会以当前用户权限工作，安装前请审阅源码。
+选择 WorkBuddy 时把第二行换成「为这个项目创建一个 WorkBuddy Code 会话，绑定 Antigravity 的『计费复核』会话」。如需同时登记两端，明确要求保留另一端的绑定。豆包只登记已打开并确认的对话。
 
-### 4. 检查和试用
+也可以在上述 PowerShell 会话中检查。把 `doubao` 改为 `workbuddy` 即可检查另一端。
 
 ```powershell
-python -I -B -X utf8 "$scripts\autodispatch.py" --health
+$provider = 'doubao'
+python -I -B -X utf8 "$scripts\doctor.py" --provider $provider
+python -I -B -X utf8 "$scripts\desktop.py" --history $provider
+python -I -B -X utf8 "$scripts\overview.py" --unfinished --limit 5
 ```
 
-当两个接收器都返回 `ready: true`，在 Codex 新对话中试用上面的例子。也可以给 Codex 看标出目标的截图，要求先核对标题、目录和会话 ID。标题重名时应先消除歧义。可以指定「只检查，不发送」。
+`ready=true` 表示所查入口和复核端就绪。只检查执行端给 `doctor.py` 加 `--single`。`--offline` 只核对本地文件，不能确认在线状态。WorkBuddy 在线检查会进行无提示词的会话协商。以上检查均不派发模型任务。
 
-### 5. 只检查，不派发
+## 使用边界
 
-可以直接告诉 Codex “用 Tri-Agent 检查这两个原对话能否接单，确认文件范围，不发送任务”。Codex 可按[计划格式](plugins/tri-agent/skills/tri-dispatch/SKILL.md)准备 `plan.json`，然后运行以下命令。
+- 豆包通过 Windows 辅助功能和窗口内的发送控件收发，不使用全局键鼠、剪贴板或强制切换前台。应用本身仍可能弹窗。收发期间请勿编辑或切换这条豆包对话。
+- 只提供允许交给相应平台的 UTF-8 文本。已有输出文件内容也会发给执行端。单文件上限 64 KiB，输入、输出各合计最多 192 KiB。豆包整条消息含封装最多 12,000 个 UTF-16 单元。长任务请拆分。
+- 文件清单不构成系统沙箱。先用独立测试目录，避免传递凭据。将 `.tri-agent/` 加入项目的 `.gitignore`，不要公开会话、原始回执或本机历史。
 
-```powershell
-python -I -B -X utf8 "$scripts\cycle.py" --check .\plan.json
-```
-
-结果中 `published: false` 表示没有派发。预检会核对指定会话、双方接收器、材料清单和正在运行的任务，不创建流程。正式派发前还会重新核对。用户要求限制轮数时，在计划加入 `"max_rounds": 5`。首轮和每次重新复核都占一轮，达到上限仍可验收，未通过时暂停，获授权后可以续加轮次。
-
-## 数据、权限和限制
-
-- 本地队列位于 `%LOCALAPPDATA%\tri-agent`。每个工作区的 `.tri-agent/` 会保存任务、回复和标记。**请在每个目标仓库的 .gitignore 中添加 .tri-agent/**。不要公开历史查询结果、真实会话 ID、任务目录或诊断日志。
-- 任务和获准读取的材料会交给对应模型服务，使用各自账号的额度。不要传递凭据、受限数据或未经批准的项目。当前 Windows 用户下能写入队列的程序也可能发出请求，只在可信环境下使用。
-- 文件范围和复核角色依赖宿主权限、提示和结果校验，不提供操作系统级隔离。建议使用单独的测试目录、版本控制及可恢复的副本。回复正文上限为 8 KiB，长文请写入声明的交付文件。
-- 接收器回执只说明收件情况。超时不会自动释放任务。请先核对原会话、文件和任务号。目标流程用原编号恢复，单独派发的异常任务可按 [SKILL.md](plugins/tri-agent/skills/tri-dispatch/SKILL.md) 的说明确认结束。桌面应用或 Windows 自身仍可能显示提示或激活窗口。
-- 可选焦点诊断脚本使用 `TRI_AGENT_DSH_EXE` 指定非默认安装的 DeepSeek Harness 可执行文件绝对路径。也可以在 `%LOCALAPPDATA%\tri-agent\focus\dsh-path.txt` 单独保存一行路径。环境变量优先。诊断不读取剪贴板内容，也不参与派发。
-- 停用时，在两个应用中关闭对应接收器，再按需移除 Codex 插件。更新仓库后也请检查两端实际加载的接收器版本。
-
-## 离线测试
-
-在 Windows 的仓库根目录运行。测试使用临时目录和模拟接收器，不调用模型。会话格式与宿主接口可能随版本变化，首次使用请在独立的测试项目里复核结果。
-
-```powershell
-python -I -B -X utf8 tests\run_all.py
-# 可选长测，连续 100 次实现，另含一次恢复复核
-python -I -B -X utf8 tests\run_all.py --rounds 100
-```
-
-详见 [工作流与恢复说明](plugins/tri-agent/skills/tri-dispatch/SKILL.md)。本项目为独立社区工具，与相关产品厂商没有隶属关系。
+[技能操作与计划格式](plugins/tri-agent/skills/tri-dispatch/SKILL.md) · [运行离线测试](tests/run_all.py) · [腾讯 CLI 参考](https://www.codebuddy.cn/docs/cli/cli-reference)
