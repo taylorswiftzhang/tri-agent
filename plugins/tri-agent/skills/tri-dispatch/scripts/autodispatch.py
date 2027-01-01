@@ -16,6 +16,10 @@ sys.path.insert(0, str(HERE))
 import desktop
 import tri_sessions as sessions
 import handoff
+import wb_runtime as wb
+import wb_files
+import doubao_ui as doubao
+import doubao_sessions
 
 ROOT = desktop.HOME.parent / "v3"
 OUT = ROOT / "runs"
@@ -62,7 +66,97 @@ def _receiver_record(path):
     return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_fields)
 
 
+def provider_name(uid):
+    if sessions.valid_id("doubao", uid):
+        return "doubao"
+    if wb.SESSION.fullmatch(str(uid or "")):
+        return "workbuddy"
+    raise ValueError("请选择已登记的 WorkBuddy 或豆包会话，旧执行端已停用")
+
+
+def implementation(uid):
+    return {
+        "provider": doubao.PROVIDER if provider_name(uid) == "doubao" else wb.PROVIDER,
+        "model": wb.MODEL,
+    }
+
+
+def valid_delivery(item, receipt):
+    if not isinstance(receipt, dict) or not isinstance(item, dict):
+        return False
+    try:
+        expected = implementation(item.get("session"))
+    except ValueError:
+        return False
+    if any(item.get(k) != value or receipt.get(k) != value for k, value in expected.items()):
+        return False
+    if receipt.get("status") != "accepted":
+        return False
+    if expected["provider"] == doubao.PROVIDER:
+        if item.get("requested_effort") == "max" and not doubao.highest(receipt.get("reported_model")):
+            return False
+        return (
+            receipt.get("model_source") == "desktop_selector"
+            and doubao.exact(receipt.get("reported_model"))
+            and receipt.get("mode") == "resume"
+        )
+    return (
+        receipt.get("reported_model") in wb.REPORTS
+        and receipt.get("mode") in ("new", "resume")
+        and "model_source" not in receipt
+    )
+
+
+def doubao_health(uid=None):
+    info = dict(
+        provider=doubao.PROVIDER,
+        model=wb.MODEL,
+        model_source="desktop_selector",
+        reasoning_effort=wb.EFFORT,
+    )
+    try:
+        expected = None
+        if uid:
+            row = doubao_sessions.target(uid)
+            if row["state"] != "ready":
+                raise ValueError("豆包会话正在执行或需核实上次任务")
+            expected = row["conversation"]
+        selected = doubao.inspect_current(expected)
+        if (
+            not selected.get("ready")
+            or not doubao.highest(selected.get("model"))
+            or expected
+            and selected["conversation"] != expected
+        ):
+            raise ValueError("豆包对话或型号不匹配")
+        return dict(
+            info,
+            ready=True,
+            selected_model=selected["model"],
+            at=now(),
+            instance=doubao.instance(selected["conversation"], selected["model"]),
+        )
+    except (ValueError, OSError, KeyError, TypeError, ImportError, AttributeError):
+        return dict(
+            info,
+            ready=False,
+            code="doubao_unavailable",
+            reason="请打开登记的豆包「工作」对话，选 DeepSeek V4.1 Flash 最高，保持空输入框和窗口非最小化",
+        )
+
+
+def target_health(key, row):
+    if key == "dsh" and provider_name(row["session"]) == "doubao":
+        return doubao_health(row["session"])
+    return health(key)
+
+
 def health(key):
+    if key == "dsh":
+        return wb.health()
+    if key != "agy":
+        raise ValueError("未知执行端")
+
     def offline(code):
         return {"ready": False, "code": code, "reason": RECEIVER_ERRORS[code]}
 
@@ -245,6 +339,8 @@ def _json_size(value):
 
 
 def _routes_for(rows, links):
+    if "agy" not in rows:
+        return None
     routes = read(ROOT / "routes.json", {})
     if (
         not isinstance(routes, dict)
@@ -252,14 +348,14 @@ def _routes_for(rows, links):
         or not all(isinstance(data, dict) for data in routes.values())
     ):
         raise ValueError("路由表损坏，请核实本地接收器配置")
-    for key, row in rows.items():
-        routes.setdefault(key, {})[row["session"]] = {"cwd": row["cwd"], "title": row["title"]}
-    # The table is shared by both apps. A rolling upgrade must not starve a legacy host.
-    readers = [*links.values(), *(health(k) for k in {"agy", "dsh"} - set(rows))]
+    row = rows["agy"]
+    routes.setdefault("agy", {})[row["session"]] = {"cwd": row["cwd"], "title": row["title"]}
+    # Only the unchanged Antigravity receiver watches the desktop queue for new work.
+    readers = [links["agy"]]
     limit = min(link.get("routes_limit", LEGACY_ROUTES_LIMIT) for link in readers if link["ready"])
     if _json_size(routes) > limit:
         if limit == LEGACY_ROUTES_LIMIT:
-            raise ValueError("路由表超过旧接收器容量，请先更新两个桌面接收器")
+            raise ValueError("路由表超过旧接收器容量，请先检查 Antigravity 接收器")
         raise ValueError("路由表超过接收器容量，请先核对旧会话路由")
     return routes
 
@@ -300,7 +396,7 @@ def _active_workers(req):
     if not isinstance(workers, dict) or not workers or not set(workers) <= {"dsh", "agy"}:
         raise ValueError(error)
     for key, item in workers.items():
-        if not isinstance(item, dict) or not sessions.valid_id(key, item.get("session")):
+        if not isinstance(item, dict) or not sessions.record_id(key, item.get("session")):
             raise ValueError(error)
         root, rule = item.get("root"), item.get("scope")
         if (
@@ -337,7 +433,12 @@ def _check_pending(path, job):
         or type(packet.get("until")) is not int
         or packet["until"] != job.get("deadline")
         or not isinstance(packet.get("workers"), dict)
-        or packet["workers"].keys() != job["workers"].keys()
+        or packet["workers"].keys()
+        != {
+            k
+            for k, v in job["workers"].items()
+            if v.get("provider") not in (wb.PROVIDER, doubao.PROVIDER)
+        }
     ):
         raise ValueError(error)
     for key, target in packet["workers"].items():
@@ -414,6 +515,10 @@ def _request(data, rows, tasks, scopes, links, ttl, review_text, previous_text=N
     for key, row in rows.items():
         recipient = data["workers"][key]
         user = tasks[key]["task"]
+        if key == "dsh":
+            if not sessions.valid_id(key, row["session"]):
+                raise ValueError("请登记专用的 WorkBuddy Code 会话，不能复用旧执行端会话")
+            continue
         out = Path(recipient["folder"]) / "reply.txt"
         targets = json.dumps(
             {"可读": scopes[key]["inputs"], "允许新增或修改": list(scopes[key]["outputs"])}, ensure_ascii=False
@@ -467,16 +572,34 @@ def public_health(links):
     return {key: {k: v for k, v in data.items() if k != "instance"} for key, data in links.items()}
 
 
+def _check_materials(rows, tasks, scopes, input_snapshots, previous_text=None):
+    if "dsh" not in rows:
+        return
+    spec = rows["dsh"]
+    scope = scopes["dsh"]
+    item = dict(
+        root=str(Path(spec["cwd"]).resolve()),
+        session=spec["session"],
+        scope=scope,
+        readonly={n: d for n, d in input_snapshots.get("dsh", {}).items() if n not in scope["outputs"]},
+    )
+    prompt, _ = wb_files.prepare({}, item, tasks["dsh"]["task"], previous_text)
+    if provider_name(item["session"]) == "doubao":
+        doubao.format_request(prompt, "TA" + "0" * 10)
+
+
 def check_sequence(tasks, review_files, ttl):
     """Check both future recipients, allowing outputs that do not yet exist."""
     with sessions.hold("desktop-queue"), ExitStack() as locks:
         rows = {k: desktop.resolve(k, spec) for k, spec in tasks.items()}
         for key, row in rows.items():
             locks.enter_context(sessions.hold(key + "/" + row["session"]))
-        scopes = scope({"dsh": rows["dsh"]}, tasks)
+        snapshots = {}
+        scopes = scope({"dsh": rows["dsh"]}, tasks, input_snapshots=snapshots)
+        _check_materials(rows, tasks, scopes, snapshots)
         scopes["agy"] = {"inputs": review_files, "outputs": {}}
         _check_conflicts(rows, scopes)
-        links = {key: health(key) for key in rows}
+        links = {key: target_health(key, row) for key, row in rows.items()}
         ready = all(link["ready"] for link in links.values())
         if ready:
             _routes_for(rows, links)
@@ -488,9 +611,13 @@ def check_sequence(tasks, review_files, ttl):
 
 def submit(args, *, tasks=None, before_publish=None, review_text=None, cycle=None, previous_text=None):
     if tasks is None:
-        tasks = desktop.read(args.plan)
+        tasks = sessions.read_unique(args.plan)
+    choice = desktop.provider_for(tasks, getattr(args, "provider", None))
+    if choice == "agy" and getattr(args, "provider", None):
+        raise ValueError("仅 AGY 的任务不能指定其他执行方")
+    tasks = desktop.logical_keys(tasks, getattr(args, "provider", None))
     if not isinstance(tasks, dict) or not tasks or not set(tasks) <= {"agy", "dsh"}:
-        raise ValueError("计划需要 agy 或 dsh")
+        raise ValueError("计划需要 agy 或 workbuddy")
     if cycle is not None and (
         not isinstance(cycle, dict)
         or set(cycle) != {"id", "round", "role"}
@@ -506,7 +633,7 @@ def submit(args, *, tasks=None, before_publish=None, review_text=None, cycle=Non
     tasks = {k: dict(v) if isinstance(v, dict) else v for k, v in tasks.items()}
     with ExitStack() as stack:
         stack.enter_context(sessions.hold("desktop-queue"))
-        registered = desktop.bindings_for_queue(args.project) if args.project else {}
+        registered = desktop.bindings_for_queue(args.project, choice) if args.project else {}
         rows = {}
         for key, j in tasks.items():
             if not isinstance(j, dict) or set(j) - {
@@ -553,7 +680,8 @@ def submit(args, *, tasks=None, before_publish=None, review_text=None, cycle=Non
             }
             if actual != args.expected_materials:
                 raise ValueError("工作材料与已确认的流程快照不一致，未派发")
-        links = {key: health(key) for key in rows}
+        _check_materials(rows, tasks, scopes, input_snapshots, previous_text)
+        links = {key: target_health(key, row) for key, row in rows.items()}
         if not all(r["ready"] for r in links.values()):
             return {"ok": False, "published": False, "receivers": links}
         _check_conflicts(rows, scopes, cycle)
@@ -603,9 +731,12 @@ def submit(args, *, tasks=None, before_publish=None, review_text=None, cycle=Non
                             handoff.rollback_created, submission, os.fstat(stream.fileno())
                         )
                         stream.write(attachment)
-                handoff.normal(folder / "task.txt").write_text(
-                    req["workers"][key]["body"], encoding="utf-8"
-                )
+                if key == "dsh":
+                    recipient.update(implementation(recipient["session"]), requested_effort=wb.EFFORT)
+                    body = tasks[key]["task"]
+                else:
+                    body = req["workers"][key]["body"]
+                handoff.normal(folder / "task.txt").write_text(body, encoding="utf-8")
                 recipient["instance"] = links[key]["instance"]
                 recipient.pop("launch", None)
             data.update(
@@ -627,10 +758,11 @@ def submit(args, *, tasks=None, before_publish=None, review_text=None, cycle=Non
             try:
                 if before_publish is not None:
                     before_publish(ident)
-                route_path = ROOT / "routes.json"
-                previous = read(route_path)
-                desktop.write(route_path, routes)
-                rollback.callback(_restore_routes, route_path, route_path.lstat(), previous)
+                if routes is not None:
+                    route_path = ROOT / "routes.json"
+                    previous = read(route_path)
+                    desktop.write(route_path, routes)
+                    rollback.callback(_restore_routes, route_path, route_path.lstat(), previous)
                 desktop.write(record, data)
                 if before_publish is None:
                     rollback.callback(handoff.rollback_created, record, record.lstat())
@@ -644,12 +776,22 @@ def submit(args, *, tasks=None, before_publish=None, review_text=None, cycle=Non
                         raise ValueError("任务文件在投递前已变化，请核对修改，未派发")
                 # Checkpoints and filesystem writes may outlast a heartbeat or the send window.
                 for key, expected in links.items():
-                    current = health(key)
+                    current = target_health(key, rows[key])
                     if not current["ready"] or current["instance"] != expected["instance"]:
                         raise ValueError(f"{key} 接收器离线或已重启，未派发")
                 if now() >= req["until"]:
                     raise ValueError("投递时限已过，未派发")
-                desktop.write(pending, req)
+                if "dsh" in rows:
+                    import wb_worker
+
+                    proc = wb_worker.stage(ident, stack)
+                # Never place a WorkBuddy prompt, session or key in Harness's inbox.
+                if "agy" in rows:
+                    if set(req["workers"]) != {"agy"}:
+                        raise ValueError("桌面目标不匹配")
+                    desktop.write(pending, req)
+                if "dsh" in rows:
+                    wb_worker.release(proc, data, tasks["dsh"]["task"], previous_text)
             except BaseException:
                 if os.path.lexists(pending):
                     # A completed rename is already visible to the host. Never undo a send.
@@ -698,7 +840,25 @@ def _receipt(job, key, item):
         or not start <= end <= now()
     ):
         return None
+    if key == "dsh" and (sessions.valid_id("dsh", item.get("session")) or "provider" in item):
+        expected = implementation(item["session"])
+        if any(item.get(k) != v or rec.get(k) != v for k, v in expected.items()) or (
+            rec["status"] == "accepted" and not valid_delivery(item, rec)
+        ):
+            raise ValueError("执行端回执的会话、宿主或模型未通过校验")
     return rec
+
+
+def verify_workbuddy_delivery(rec, item):
+    if rec.get("status") != "accepted" or not sessions.valid_id("dsh", item.get("session")):
+        return
+    answer = item.get("answer")
+    if (
+        not isinstance(answer, str)
+        or rec.get("answer_sha256") != hashlib.sha256(answer.encode("utf8")).hexdigest()
+        or rec.get("artifacts") != item.get("artifacts")
+    ):
+        raise ValueError("执行端回传正文或文件与交付时不符")
 
 
 def _terminal(worker):
@@ -756,6 +916,15 @@ def _collect(job, completed):
         item.pop("started", None)
         if rec is not None:
             item.update(delivery=rec["status"], started=rec["started"])
+            if key == "dsh" and item.get("provider") in (wb.PROVIDER, doubao.PROVIDER):
+                if rec["status"] == "accepted":
+                    item.update(reported_model=rec["reported_model"])
+                    if item.get("provider") == doubao.PROVIDER:
+                        item.update(model_source=rec["model_source"], mode=rec["mode"])
+                    else:
+                        item["workbuddy_mode"] = rec["mode"]
+                elif isinstance(rec.get("reason"), str) and rec["reason"] in wb.KNOWN_ERRORS:
+                    item.update(reason=rec["reason"], diagnosis=wb.KNOWN_ERRORS[rec["reason"]])
             if rec.get("reason") in (
                 "expired",
                 "busy",
@@ -797,6 +966,11 @@ def _collect(job, completed):
                     item["status"] = "missing_output"
             if item.setdefault("artifacts", current) != current:
                 item["status"] = "changed_after_receipt"
+            if key == "dsh" and rec and item["status"] == "received":
+                try:
+                    verify_workbuddy_delivery(rec, item)
+                except ValueError:
+                    item["status"] = "changed_after_receipt"
     done = all(
         w["delivery"] == "accepted" and w["status"] == "received" for w in job["workers"].values()
     )
@@ -864,9 +1038,12 @@ def main():
     m.add_argument("--close", type=Path, help="核实原会话已停止后关闭未解决的单独派发，不重发、不验收")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--project")
+    ap.add_argument("--provider", choices=["workbuddy", "doubao"], action=desktop._Once)
     ap.add_argument("--wait", type=int, default=0)
     ap.add_argument("--ttl", type=int, default=300)
     a = ap.parse_args()
+    if a.provider and not (a.health or a.plan):
+        ap.error("执行端仅用于预检或派发，禁止改派已提交任务")
     if (
         a.check
         and not a.plan
@@ -877,7 +1054,10 @@ def main():
     ):
         ap.error("请核对模式与等待时间")
     if a.health:
-        links = {k: health(k) for k in ["agy", "dsh"]}
+        links = {
+            "agy": health("agy"),
+            "dsh": doubao_health() if a.provider == "doubao" else health("dsh"),
+        }
         r = {"ok": all(h["ready"] for h in links.values()), "receivers": links}
     elif a.close:
         r = close_unresolved(desktop.read(a.close))

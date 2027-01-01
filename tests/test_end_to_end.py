@@ -2,7 +2,7 @@
 
 Run python -I -B -X utf8 tests/test_end_to_end.py [scripts] --rounds 50
 for 50 implementations, 50 reviews and one extra review after explicit recovery.
-The two synthetic hosts and the Python judge never execute generated content.
+The fake WorkBuddy CLI, AGY host and Python judge never execute generated content.
 """
 import argparse
 import json
@@ -22,6 +22,42 @@ from contextlib import closing
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "plugins/tri-agent/skills/tri-dispatch/scripts"
 PYTHON = [sys.executable, "-I", "-B", "-S", "-X", "utf8"]
+PACKAGE = Path(
+    "local/tri-agent/runtimes/workbuddy-code-2.192.0/node_modules/@tencent-ai/codebuddy-code"
+)
+
+# Inspect atomic queue publications before the receiver can consume them. Only
+# permit the sandbox CLI as a model process, even if runtime discovery regresses.
+OFFLINE = """
+import json, os, re, runpy, subprocess, sys
+from pathlib import Path
+root = Path.cwd().resolve()
+nonce, node, entry = sys.argv[1:4]
+assert (root / "sandbox").read_text() == nonce
+assert Path(entry).resolve(strict=True).is_relative_to(root)
+pending = root / "local/tri-agent/v3/pending"
+worker = Path(sys.argv[4]).with_name("wb_worker.py")
+worker_cmd = subprocess.list2cmdline([sys.executable, "-I", "-B", "-X", "utf8", worker])
+client_cmd = subprocess.list2cmdline([node, entry])
+def audit(event, args):
+    if event == "subprocess.Popen":
+        exe, command, cwd, env = args
+        if re.fullmatch(re.escape(worker_cmd) + " [0-9a-f]{10}", command):
+            assert exe is None or Path(exe) == Path(sys.executable)
+        else:
+            assert exe is None or Path(exe) == Path(node)
+            assert command.startswith(client_cmd + " "), command
+        for key in ("USERPROFILE", "LOCALAPPDATA", "APPDATA"):
+            assert env is None or env[key] == os.environ[key]
+    elif event in ("socket.connect", "socket.getaddrinfo", "os.system"):
+        raise AssertionError(event)
+    elif event == "os.rename" and Path(args[1]).parent == pending:
+        record = json.loads(Path(args[0]).read_text(encoding="utf-8"))
+        assert list(record["workers"]) == ["agy"], "WorkBuddy was routed through a desktop queue"
+sys.addaudithook(audit)
+sys.argv = sys.argv[4:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 # Load the same local modules under the exact CLI environment. Refuse to start
 # receivers or run any workflow if even one queue or session root is unexpected.
@@ -29,13 +65,18 @@ PREFLIGHT = """
 import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import cycle, autodispatch, desktop, tri_sessions, handoff
+import cycle, autodispatch, desktop, tri_sessions, handoff, wb_sessions, wb_runtime
 root = Path.cwd().resolve()
 home = root / "home"
 base = root / "local/tri-agent"
 assert Path("sandbox").read_text() == sys.argv[2]
 assert Path.home() == tri_sessions.HOME == home
-assert Path(os.environ["DSH_HOME"]).resolve() == home / ".dsh"
+assert wb_sessions.SESSIONS.resolve() == base / "workbuddy/sessions"
+assert wb_runtime.WORK.resolve() == base / "workbuddy/sandboxes"
+assert [Path(p).resolve(strict=True) for p in wb_runtime.client()] == [Path(p) for p in sys.argv[3:5]]
+for key, name in {"HOME": "home", "USERPROFILE": "home", "LOCALAPPDATA": "local",
+                  "APPDATA": "roaming", "TEMP": "temp", "TMP": "temp"}.items():
+    assert Path(os.environ[key]).resolve(strict=True) == root / name
 assert tri_sessions.STATE.resolve() == base / "v2"
 assert desktop.HOME.resolve() == base / "desktop"
 assert handoff.STORE.resolve() == base / "desktop/handoffs"
@@ -55,21 +96,23 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def synthetic_sessions(home, project):
-    sid = "session-" + str(uuid.uuid4())
+def synthetic_sessions(home, project, command, opts):
+    result = sp.run(
+        command + ["--new-workbuddy", "--title", "离线实现", "--cwd", project],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=15,
+        **opts,
+    )
+    assert result.returncode == 0, (result.stderr, result.stdout)
+    created = json.loads(result.stdout)
+    assert created["published"] is False
+    target = created.get("target", created)
+    sid = target["session"]
+    assert sid == "wb-" + str(uuid.UUID(sid[3:]))
+    assert target["title"] == "离线实现" and target["cwd"] == str(project)
     aid = str(uuid.uuid4())
     stamp = int(time.time() * 1000)
-    cache = home / ".dsh"
-    (cache / "sessions/example" / sid).mkdir(parents=True)
-    put(
-        cache / "storages/session_projcache/sessions" / (sid + ".json"),
-        {
-            "record": {
-                "identity": {"sessionId": sid, "createdAt": stamp, "cwd": str(project)},
-                "rows": {"title": {"val": "离线实现"}, "workingDirectory": {"val": str(project)}},
-            }
-        },
-    )
     db = home / ".gemini/antigravity/conversation_summaries.db"
     db.parent.mkdir(parents=True)
     with closing(sqlite3.connect(db)) as conn:
@@ -89,7 +132,7 @@ def synthetic_sessions(home, project):
     }
 
 
-def exercise(src, root, rounds, opts, host, plan, cases):
+def exercise(src, root, rounds, opts, host, plan, cases, python):
     queue = root / "local/tri-agent/v3"
     work = root / "project"
     data = work / "cases.json"
@@ -99,7 +142,7 @@ def exercise(src, root, rounds, opts, host, plan, cases):
 
     def cli(*args, code=0, reject=False):
         result = sp.run(
-            PYTHON + [src / "cycle.py", *args, "--wait", "0"],
+            python + [src / "cycle.py", *args, "--wait", "0"],
             capture_output=True,
             encoding="utf-8",
             timeout=20,
@@ -170,13 +213,20 @@ def exercise(src, root, rounds, opts, host, plan, cases):
         receipt = read(queue / "receipts" / (job + "-" + key + ".json"))
         assert receipt["status"] == "accepted" and receipt["key"] == key and receipt["id"] == job
         assert receipt["instance"] == item["instance"] and receipt["session"] == item["session"]
+        if key == "dsh":
+            assert receipt["provider"] == "workbuddy-code"
+            assert receipt["model"] == "deepseek-v4.1-flash"
+            assert receipt["reported_model"] == "deepseek-v4.1-flash-free"
+            registration = read(queue.parent / "workbuddy/sessions" / (item["session"] + ".json"))
+            assert registration["state"] == "ready" and registration["mode"] == "resume"
+            assert registration["job"] is None
         assert not (queue / "pending" / (job + ".json")).exists()
 
-    wait_until(lambda: all((queue / (key + ".json")).exists() for key in ("agy", "dsh")))
+    wait_until(lambda: (queue / "agy.json").exists())
 
     def invoke(tool, *args):
         result = sp.run(
-            PYTHON + [src / tool, *args], capture_output=True, encoding="utf-8", timeout=20, **opts
+            python + [src / tool, *args], capture_output=True, encoding="utf-8", timeout=20, **opts
         )
         assert result.returncode == 0, (tool, result.stderr, result.stdout)
         return result.stdout
@@ -280,6 +330,8 @@ def exercise(src, root, rounds, opts, host, plan, cases):
     events = (root / "events.log").read_text(encoding="utf-8").splitlines()
     assert events == [key + " " + job for key, job in seen]
     assert len(events) == 2 * rounds + 1
+    assert not (queue / "dsh.json").exists()
+    assert (root / "probes.log").stat().st_size > 0
     assert {p.stem for p in (queue / "runs").glob("*.json")} == {job for _, job in seen}
     assert not list((queue / "pending").glob("*.json"))
     assert {p.name for p in work.iterdir()} == set(all_files + [".tri-agent"])
@@ -298,6 +350,8 @@ def exercise(src, root, rounds, opts, host, plan, cases):
 
 
 def run(src, root, rounds, node):
+    assert root.name.startswith("tri-agent-e2e-") and root.resolve(strict=True) == root
+    assert not any(root.iterdir())
     home = root / "home"
     project = root / "project"
     for name in ("local", "roaming", "temp", "home", "project"):
@@ -308,9 +362,9 @@ def run(src, root, rounds, node):
     env.update(
         USERPROFILE=str(home),
         HOME=str(home),
-        DSH_HOME=str(home / ".dsh"),
         LOCALAPPDATA=str(root / "local"),
         APPDATA=str(root / "roaming"),
+        PROGRAMFILES=str(root / "programs"),
         TEMP=str(root / "temp"),
         TMP=str(root / "temp"),
         NODE_OPTIONS="",
@@ -319,7 +373,14 @@ def run(src, root, rounds, node):
         ),
     )
     opts = dict(cwd=root, env=env, creationflags=sp.CREATE_NO_WINDOW)
-    sp.run(PYTHON + ["-c", PREFLIGHT, src, nonce], check=True, timeout=15, **opts)
+    put(root / PACKAGE / "package.json", {"name": "@tencent-ai/codebuddy-code", "version": "2.192.0"})
+    entry = root / PACKAGE / "bin/codebuddy"
+    entry.parent.mkdir()
+    fake = (HERE / "fake_wb_cli.cjs").read_text(encoding="utf-8")
+    assert fake.count("__TRI_AGENT_NONCE__") == 1
+    entry.write_text(fake.replace("__TRI_AGENT_NONCE__", nonce), encoding="utf-8")
+    python = PYTHON + ["-c", OFFLINE, nonce, node, entry]
+    sp.run(PYTHON + ["-c", PREFLIGHT, src, nonce, node, entry], check=True, timeout=15, **opts)
     cases = [[n, -2 * n, n % 4, 0] for n in range(1, rounds + 1)]
     put(project / "cases.json", cases)
     plan = {
@@ -327,12 +388,12 @@ def run(src, root, rounds, node):
         "criteria": ["count.txt 只写十进制组数", "totals.json 为逐组求和数组，保留负数符号"],
         "inputs": ["cases.json"],
         "outputs": ["totals.json", "count.txt"],
-        "targets": synthetic_sessions(home, project),
+        "targets": synthetic_sessions(home, project, python + [src / "desktop.py"], opts),
     }
     put(root / "plan.json", plan)
     with sp.Popen([node, HERE / "offline_host.mjs", src, nonce], stdin=sp.PIPE, **opts) as host:
         try:
-            exercise(src, root, rounds, opts, host, plan, cases)
+            exercise(src, root, rounds, opts, host, plan, cases, python)
         finally:
             host.stdin.close()
             try:

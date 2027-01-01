@@ -10,11 +10,10 @@ sys.path.insert(0, str(HERE))
 import autodispatch as auto
 
 BUNDLED = HERE / "receivers"
-NAMES = {"dsh": "deepseek", "agy": "antigravity"}
-REQUIRED = {
-    "dsh": ("package.json", "cordis.patch.yml", "index.mjs", "receiver.mjs"),
-    "agy": ("sidecar.json", "sidecar.mjs", "receiver.mjs"),
-}
+PACKAGE_VERSION = "3.5.1"
+AGY_VERSION = "3.3.0"
+NAMES = {"agy": "antigravity"}
+REQUIRED = {"agy": ("sidecar.json", "sidecar.mjs", "receiver.mjs")}
 
 
 def read_small(path):
@@ -51,9 +50,6 @@ def check_install(key, dest):
                 node = Path(config["command"])
                 if not local(node) or node.name.casefold() != "node.exe" or not node.is_file():
                     mismatched.append("node")
-            elif name == "package.json":
-                if json.loads(actual) != json.loads(expected):
-                    mismatched.append(name)
             elif actual != expected:
                 mismatched.append(name)
         except (KeyError, ValueError, TypeError, OSError, RecursionError):
@@ -65,17 +61,58 @@ def main():
     parser = argparse.ArgumentParser(allow_abbrev=False, description="检查双端接收器文件与运行版本，不读取对话或发送任务")
     parser.add_argument("--offline", action="store_true", help="只核对磁盘文件")
     parser.add_argument(
-        "--dsh-dir",
-        type=Path,
-        default=Path.home() / ".dsh/profiles/desktop/node_modules/tri-agent-desktop",
-    )
-    parser.add_argument(
         "--agy-dir", type=Path, default=Path.home() / ".gemini/config/sidecars/tri-agent-desktop"
     )
+    parser.add_argument("--provider", choices=["workbuddy", "doubao"], action=auto.desktop._Once)
+    parser.add_argument("--single", action="store_true", help="只核对选中的执行方")
     opt = parser.parse_args()
-    version = json.loads(read_small(BUNDLED / "deepseek/package.json"))["version"]
-    result = {"package_version": version, "hosts": {}, "published": False}
-    for key, folder in (("dsh", opt.dsh_dir), ("agy", opt.agy_dir)):
+    if opt.provider is None:
+        opt.provider = "workbuddy"
+    wb = auto.wb
+    if opt.provider == "doubao":
+        import importlib.util
+
+        missing = [
+            p
+            for p in ("win32gui", "win32process", "psutil", "comtypes")
+            if importlib.util.find_spec(p) is None
+        ]
+        runner = dict(
+            installed=not missing and os.name == "nt",
+            model=wb.MODEL,
+            provider=auto.doubao.PROVIDER,
+            model_source="desktop_selector",
+            missing=missing,
+            runtime="not_checked",
+        )
+        if not opt.offline and runner["installed"]:
+            active = auto.doubao_health()
+            runner["runtime"] = "ready" if active["ready"] else active["code"]
+            if active["ready"]:
+                runner["selected_model"] = active["selected_model"]
+            else:
+                runner["reason"] = active["reason"]
+    else:
+        runner = dict(
+            installed=True,
+            model=wb.MODEL,
+            provider=wb.PROVIDER,
+            cli_version=wb.VERSION,
+            runtime="not_checked",
+        )
+        try:
+            wb.client()
+        except wb.Failure as exc:
+            runner.update(installed=False, runtime=exc.code, reason=str(exc))
+        if not opt.offline and runner["installed"]:
+            active = wb.health()
+            runner["runtime"] = "ready" if active["ready"] else active["code"]
+            if not active["ready"]:
+                runner["reason"] = active["reason"]
+    runner["requested_effort"] = wb.EFFORT
+    result = {"package_version": PACKAGE_VERSION, "hosts": {opt.provider: runner}, "published": False}
+    if not opt.single:
+        key, folder = "agy", opt.agy_dir
         entry = check_install(key, folder)
         result["hosts"][key] = entry
         entry["runtime"] = "not_checked"
@@ -84,9 +121,7 @@ def main():
             if pulse["ready"]:
                 loaded = pulse.get("receiver_version")
                 entry["loaded_version"] = loaded
-                entry["runtime"] = (
-                    "ready" if loaded == version.partition("-")[0] else "version_mismatch"
-                )
+                entry["runtime"] = "ready" if loaded == AGY_VERSION else "version_mismatch"
                 if entry["runtime"] == "version_mismatch":
                     entry["reason"] = "接收器未报告目标版本。请确认启用的目录，并在宿主下次启动后复查。"
             else:

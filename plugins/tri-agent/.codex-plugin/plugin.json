@@ -1,26 +1,29 @@
 {
   "name": "tri-agent",
-  "version": "3.3.0",
-  "description": "用 Codex 协调 DeepSeek Harness 和 Antigravity 桌面会话。支持目标预检、历史查询、文字修订、独立任务并行和验收报告。",
+  "version": "3.5.1",
+  "description": "用户选择 WorkBuddy Code 或豆包电脑版「工作」，DeepSeek V4.1 Flash 默认最高档。Codex 派发与验收，Antigravity 复核。",
   "skills": "./skills/",
   "keywords": [
+    "workbuddy",
+    "deepseek-v4.1-flash",
     "antigravity",
-    "deepseek-harness",
     "windows",
-    "三方协作"
+    "doubao",
+    "豆包工作"
   ],
   "interface": {
-    "displayName": "Tri-Agent 3.3.0 桌面协作",
-    "shortDescription": "DeepSeek 实现，Antigravity 复核，Codex 验收并派发下一轮修复。",
-    "longDescription": "Codex 在当前任务中制定可验证的目标，按顺序调度两个桌面智能体，独立验证并记录每轮问题与决定。可按流程编号恢复。可查询未完成目标、检查双端安装和导出已验收报告。",
+    "displayName": "Tri-Agent 3.5.1 · 豆包 / WorkBuddy",
+    "shortDescription": "你选择执行端，Flash 默认最高档，Antigravity 复核，Codex 验收。",
+    "longDescription": "可在同一项目保留两个执行会话和一个复核会话。新任务先选择入口，返工与恢复固定原会话。支持预检、材料核验、历史查询和报告导出。",
     "category": "Developer Tools",
     "capabilities": [
       "Read",
       "Write"
     ],
     "defaultPrompt": [
-      "按这个目标执行，先实现再独立复核，未达标就继续修正。",
-      "查看上次流程的验收证据，检查材料是否变化，再按原编号继续。"
+      "目标模式。让我选择豆包或 WorkBuddy，每轮复核并独立验收，未达标就返工。",
+      "本次用豆包，Flash 最高档，先只检查不要派发。",
+      "本次用 WorkBuddy，Flash 最高档，让 Antigravity 复核。"
     ]
   }
 }

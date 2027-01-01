@@ -30,7 +30,9 @@ def main():
             NODE_PATH="",
         )
         for host in ("antigravity", "deepseek"):
-            shutil.copytree(RECEIVERS / host, work / host)
+            shutil.copytree(
+                TESTS / "legacy-dsh" if host == "deepseek" else RECEIVERS / host, work / host
+            )
         if (work / "antigravity/receiver.mjs").read_bytes() != (
             work / "deepseek/receiver.mjs"
         ).read_bytes():

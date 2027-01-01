@@ -17,6 +17,7 @@ import tri_sessions as sessions
 
 BASE = auto.ROOT / "cycles"
 ROLES = ("dsh", "agy")
+PROVIDERS = ("workbuddy", "doubao")
 
 
 def require(condition, message):
@@ -62,17 +63,30 @@ def snapshot(state):
 
 
 def preflight(state):
+    if len(state["rounds"]) > 1:
+        # A revision must still target the original worker even if both the
+        # saved session and its implementation metadata were edited together.
+        first = state["rounds"][0]
+        ident = first["dsh_job"]
+        with sessions.hold("status/" + ident):
+            job = auto.read(auto.OUT / (ident + ".json"))
+            job_worker(dict(state, rounds=[first]), "dsh", job, recovering=True)
     require(review_files(state) == state["review_files"], "复核清单与原计划不匹配，未派发")
     tasks = {key: build(state, key) for key in ROLES}
     return auto.check_sequence(tasks, state["review_files"], state["ttl"])
 
 
-def create(spec, project, ttl):
+def create(spec, project, ttl, provider=None):
     require(
         isinstance(spec, dict)
-        and set(spec) <= {"goal", "criteria", "inputs", "outputs", "targets", "max_rounds"},
-        "计划只接受 goal、criteria、inputs、outputs、targets、max_rounds",
+        and set(spec) <= {"goal", "criteria", "inputs", "outputs", "targets", "provider", "max_rounds"},
+        "计划只接受 goal、criteria、inputs、outputs、targets、provider、max_rounds",
     )
+    if "provider" in spec:
+        require(spec["provider"] in PROVIDERS, "计划的 provider 只能是 workbuddy 或 doubao")
+        require(provider in (None, spec["provider"]), "--provider 与计划的执行方不一致")
+        provider = spec["provider"]
+    require(provider is None or provider in PROVIDERS, "请选择 workbuddy 或 doubao")
     criteria = spec.get("criteria")
     require(isinstance(criteria, list) and criteria, "需要逐项验收标准")
     criteria = [line(c, 350) for c in criteria]
@@ -96,12 +110,22 @@ def create(spec, project, ttl):
         state["initial_max_rounds"] = state["max_rounds"] = limit
     require(len(brief(state)) <= 1150, "请压缩目标和验收条件，详细规格可放入 inputs")
     require(not (project and "targets" in spec), "项目绑定和手选会话只用一种")
-    selected = desktop.bindings_for_queue(project) if project else spec.get("targets")
-    require(isinstance(selected, dict) and set(selected) == set(ROLES), "需指定两个桌面会话")
+    selected = (
+        desktop.bindings_for_queue(project, provider)
+        if project
+        else desktop.logical_keys(spec.get("targets"), provider)
+    )
+    require(
+        isinstance(selected, dict) and set(selected) == set(ROLES),
+        "需选择一个执行会话（WorkBuddy Code 或豆包）和一个 Antigravity 审核会话",
+    )
     for k in ROLES:
         require(isinstance(selected[k], dict), "会话格式不正确")
         row = desktop.resolve(k, selected[k])
         state["targets"][k] = {n: row[n] for n in ("title", "session", "cwd")}
+    session = state["targets"]["dsh"]["session"]
+    require(provider is None or auto.provider_name(session) == provider, "执行方与会话不匹配")
+    state["implementation"] = auto.implementation(session)
     auto.scope({"dsh": state["targets"]["dsh"]}, {"dsh": state})
     require(len(set(map(Path, state["outputs"]))) == len(state["outputs"]), "重复的交付路径")
     state["physical_roots"] = {k: str(v) for k, v in roots(state).items()}
@@ -152,7 +176,8 @@ def check_project(state):
     if not project:
         return
     try:
-        bound = desktop.bindings_for_queue(project)
+        provider = auto.provider_name(state["targets"]["dsh"]["session"])
+        bound = desktop.bindings_for_queue(project, provider)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise ValueError("无法核对原项目绑定，已停止，请核实项目后恢复") from exc
     targets = state["targets"]
@@ -371,6 +396,23 @@ def verify_evidence(state, roles=ROLES):
                 and receipt["started"] == item.get("started"),
                 "接收器原始回执缺失或与记录不符，无法确认交付",
             )
+            if key == "dsh" and sessions.valid_id("dsh", item.get("session")):
+                auto.verify_workbuddy_delivery(receipt, item)
+                require(
+                    state.get("implementation") == auto.implementation(item["session"])
+                    and auto.valid_delivery(item, receipt)
+                    and (
+                        item["provider"] != auto.doubao.PROVIDER
+                        or (
+                            item.get("mode") == "resume"
+                            and item.get("model_source") == "desktop_selector"
+                        )
+                    )
+                    and receipt.get("reported_model") == item.get("reported_model")
+                    and receipt.get("mode") == item.get("workbuddy_mode", item.get("mode"))
+                    and all(item[k] == receipt.get(k) for k in ("mode", "model_source") if k in item),
+                    "执行方或模型与原始回执不一致",
+                )
             verify_manifest(state, key, job, item)
             if key == "agy" and not state["outputs"]:
                 check_attachment(item, "submission.txt", turn["dsh_answer"])
@@ -411,14 +453,19 @@ def collect_reply(state, key):
         finished = auto.check(job)
     if not job["ok"]:
         # The reply file can appear before the receiver replaces its initial claim.
-        pending = item["delivery"] in ("claim", "pending", "unconfirmed")
+        pending = item["delivery"] in ("claim", "pending", "unconfirmed") and not (
+            key == "dsh" and item["delivery"] == "unconfirmed"
+        )
         if (
             item["status"] == "late"
             or (finished and not pending)
             or handoff.now() >= dt.datetime.fromisoformat(job["expires"])
         ):
             state["phase"] = "blocked"
-            state["reason"] = f"{key} {job_id} {item['delivery']} / {item['status']}，先核实部分结果，禁止重复投递"
+            detail = item.get("diagnosis", "")
+            state[
+                "reason"
+            ] = f"{key} {job_id} {item['delivery']} / {item['status']} {detail}，先核实部分结果，禁止重复投递"
             save(state)
         return False
     turn[key + "_answer"] = item["answer"]
@@ -797,7 +844,8 @@ def check_accepted_materials(state, result):
 
 def main():
     ap = argparse.ArgumentParser(
-        allow_abbrev=False, description="DeepSeek 实现，Antigravity 复核，Codex 逐项验收"
+        allow_abbrev=False,
+        description="WorkBuddy Code 或豆包使用 DeepSeek V4.1 Flash 实现，Antigravity 复核，Codex 逐项验收",
     )
     op = ap.add_mutually_exclusive_group(required=True)
     op.add_argument("--start", type=Path)
@@ -805,6 +853,7 @@ def main():
     op.add_argument("--resume")
     op.add_argument("--show")
     ap.add_argument("--project")
+    ap.add_argument("--provider", choices=PROVIDERS, action=desktop._Once, help="仅新建或检查计划时选择执行方")
     decision = ap.add_mutually_exclusive_group()
     decision.add_argument("--decision", type=Path)
     decision.add_argument("--recover", type=Path)
@@ -813,16 +862,19 @@ def main():
     args = ap.parse_args()
     if (
         ((args.decision or args.recover) and not args.resume)
-        or (args.project and not (args.start or args.check))
+        or ((args.project or args.provider) and not (args.start or args.check))
         or not 30 <= args.ttl <= 900
         or not 0 <= args.wait <= 1800
     ):
         ap.error("参数组合错误")
     if args.start or args.check:
-        state = create(desktop.read(args.start or args.check), args.project, args.ttl)
+        state = create(
+            sessions.read_unique(args.start or args.check), args.project, args.ttl, args.provider
+        )
         if args.check:
             result = preflight(state)
             result.update(
+                implementation=state["implementation"],
                 inputs=state["inputs"],
                 outputs=state["outputs"],
                 review_files=state["review_files"],
@@ -841,6 +893,15 @@ def main():
             state = auto.read(BASE / (uid + ".json"))
             validate_history(state, uid)
             if args.resume:
+                session = state["targets"]["dsh"]["session"]
+                require(
+                    sessions.valid_id("dsh", session),
+                    "旧版执行会话仅供查询。请登记 WorkBuddy Code 或豆包会话并明确新目标，未派发。",
+                )
+                require(
+                    state.get("implementation") == auto.implementation(session),
+                    "执行入口或模型不符，未派发",
+                )
                 check_project(state)
         print("流程编号 " + uid, file=sys.stderr, flush=True)
         if args.decision:

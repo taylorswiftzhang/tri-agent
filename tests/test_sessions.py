@@ -22,6 +22,8 @@ class Sessions(unittest.TestCase):
             os.environ,
             USERPROFILE=str(self.home),
             HOME=str(self.home),
+            APPDATA=str(self.home / "roaming"),
+            CODEX_HOME=str(self.home / "codex"),
             LOCALAPPDATA=str(self.home / "data"),
             DSH_HOME=str(self.home / ".dsh"),
         )
@@ -32,13 +34,17 @@ class Sessions(unittest.TestCase):
             0,
             str(Path(__file__).resolve().parents[1] / "plugins/tri-agent/skills/tri-dispatch/scripts"),
         )
-        with patch.dict(sys.modules):
-            sys.modules.pop("desktop", None)
-            sys.modules.pop("tri_sessions", None)
-            import desktop
-            import tri_sessions
+        modules = patch.dict(sys.modules)
+        modules.start()
+        self.addCleanup(modules.stop)
+        for name in ("desktop", "tri_sessions", "wb_sessions"):
+            sys.modules.pop(name, None)
+        import desktop
+        import tri_sessions
+        import wb_sessions
 
-            self.d, self.s = desktop, tri_sessions
+        self.d, self.s, self.w = desktop, tri_sessions, wb_sessions
+        self.assertEqual(self.w.SESSIONS, self.home / "data/tri-agent/workbuddy/sessions")
         self.assertEqual(self.s.HOME, self.home)
         self.assertTrue(self.d.HOME.is_relative_to(self.home))
         self.root = self.home / "中文项目"
@@ -140,7 +146,7 @@ class Sessions(unittest.TestCase):
         self.assertEqual(self.d.read(target), {"writer": 1})
         self.assertEqual(list(self.root.iterdir()), [target])
 
-    def dsh(self, working, title="实现"):
+    def legacy_dsh(self, working, title="实现"):
         uid = "session-" + str(uuid.uuid4())
         home = self.home / ".dsh"
         (home / "sessions" / "batch" / uid).mkdir(parents=True)
@@ -159,18 +165,39 @@ class Sessions(unittest.TestCase):
             self.d.main(stack)
         return json.loads(output.getvalue())
 
-    def test_windows_cwd_spelling_is_consistent_for_dsh_and_checks(self):
+    def test_legacy_cwd_history_cannot_be_used_for_selection_or_preflight(self):
         spelling = self.root.as_posix().upper() + "/"
-        ref = self.dsh(spelling)
-        self.assertEqual(self.d.resolve("dsh", ref)["cwd"], str(self.root))
-        self.d.write(self.binding_path("项目"), dict(project="项目", workers={"dsh": ref}))
+        old = self.legacy_dsh(spelling)
+        different = self.legacy_dsh(str(self.home), "不符")
+        rows = {r["session"]: r for r in self.cli("--history", "legacy-dsh")["matches"]}
+        self.assertEqual(rows[old["session"]]["cwd"], str(self.root))
+        self.assertIn("仅供查阅", rows[old["session"]]["blocked"])
+        self.assertIn("不一致", rows[different["session"]]["blocked"])
         plan = self.home / "plan.json"
+        unregistered = dict(old, session="wb-" + str(uuid.uuid4()))
+        for ref in (old, different, unregistered):
+            self.d.write(plan, {"dsh": ref})
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                self.d.resolve("dsh", ref)
+            with self.assertRaises(ValueError):
+                self.cli("--select", str(plan), "--project", "项目")
+            with self.assertRaises(ValueError):
+                self.cli("--plan", str(plan), "--check")
+        self.assertFalse(self.binding_path("项目").exists())
+        self.assertFalse(self.w.SESSIONS.exists())
+
+    def test_windows_cwd_spelling_is_consistent_for_workbuddy_and_checks(self):
+        spelling = self.root.as_posix().upper() + "/"
+        ref = self.w.create("实现", self.root)
+        self.assertEqual(self.d.resolve("dsh", dict(ref, cwd=spelling))["cwd"], str(self.root))
+        plan = self.home / "plan.json"
+        self.d.write(plan, {"dsh": ref})
+        self.cli("--select", str(plan), "--project", "项目")
         self.d.write(plan, {"dsh": {"cwd": spelling}})
         result = self.cli("--plan", str(plan), "--check", "--project", "项目")
         self.assertEqual(result["targets"]["dsh"], ref)
-        different = self.dsh(str(self.home), "不符")
         with self.assertRaises(ValueError):
-            self.d.resolve("dsh", different)
+            self.d.resolve("dsh", dict(ref, cwd=str(self.home)))
         self.d.write(plan, {"dsh": {"cwd": str(self.home)}})
         with self.assertRaises(ValueError):
             self.cli("--plan", str(plan), "--check", "--project", "项目")

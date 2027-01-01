@@ -66,16 +66,27 @@ class ReportTests(unittest.TestCase):
     def test_report_cannot_write_into_a_pending_tasks_scope(self):
         from types import SimpleNamespace
 
-        state = self.accepted()
-        job = helpers.a.submit(
-            SimpleNamespace(ttl=60, project=None, check=False),
-            tasks={"dsh": dict(state["targets"]["dsh"], task="另一个任务", outputs=["pending.md"])},
-        )
-        out = self.goal.root / "pending.md"
-        with self.assertRaises(ValueError):
-            self.call(state, "--output", str(out))
-        self.assertFalse(out.exists())
-        self.assertTrue((helpers.a.ROOT / "pending" / (job["id"] + ".json")).is_file())
+        for key in helpers.c.ROLES:
+            with self.subTest(key=key):
+                self.goal.new_workspace()
+                state = self.accepted()
+                job = helpers.a.submit(
+                    SimpleNamespace(ttl=60, project=None, check=False),
+                    tasks={key: dict(state["targets"][key], task="另一个任务", outputs=["pending.md"])},
+                )
+                path = helpers.a.OUT / (job["id"] + ".json")
+                before = path.read_bytes()
+                out = self.goal.root / "pending.md"
+                with self.assertRaises(ValueError):
+                    self.call(state, "--output", str(out))
+                self.assertFalse(out.exists())
+                self.assertEqual(before, path.read_bytes())
+                pending = helpers.a.ROOT / "pending" / path.name
+                if key == "agy":
+                    self.assertTrue(pending.is_file())
+                else:
+                    self.assertFalse(pending.exists())
+                    self.assertIn(job["id"], helpers.host.released)
 
     def test_physical_workspace_is_stable_when_selected_via_a_junction(self):
         import _winapi
@@ -162,7 +173,12 @@ class ReportTests(unittest.TestCase):
 
     def test_recheck_original_host_receipts_before_deciding_or_exporting(self):
         for key in ("agy", "dsh"):
-            for change in ("missing", "failed", "later"):
+            changes = ["missing", "failed", "later"]
+            if key == "dsh":
+                changes.extend(
+                    ("provider", "model", "reported_model", "mode", "answer_sha256", "artifacts")
+                )
+            for change in changes:
                 self.goal.new_workspace()
                 s = self.goal.judge()
                 out = self.goal.root / "report.md"
@@ -178,8 +194,20 @@ class ReportTests(unittest.TestCase):
                         data = helpers.d.read(receipt)
                         if change == "later":
                             data["started"] += 1
-                        else:
+                            data["finished"] = max(data["finished"], data["started"])
+                        elif change == "failed":
                             data["status"] = "failed"
+                        elif change == "artifacts":
+                            data[change]["report.txt"] = "0" * 64
+                        elif change == "answer_sha256":
+                            data[change] = "0" * 64
+                        elif change == "reported_model":
+                            # Both variants are permitted but evidence may not switch between them.
+                            data[change] = helpers.fixtures.MODEL
+                        elif change == "mode":
+                            data[change] = "resume"
+                        else:
+                            data[change] = "wrong"
                         helpers.d.write(receipt, data)
 
                 alter()
@@ -219,12 +247,14 @@ class ReportTests(unittest.TestCase):
             state = helpers.c.create(self.goal.plan, None, 60)
             pending = helpers.a.ROOT / "pending"
             initial = set(pending.glob("*.json"))
+            staged = helpers.host.staged.copy()
             with self.subTest(moment=moment), patch.object(helpers.c, "save", wrapping), patch.object(
                 helpers.a, "submit", before
             ), self.assertRaises(ValueError):
                 helpers.c.advance(state, 0)
             self.assertEqual(target.read_text(), "latest user edit")
             self.assertEqual(set(pending.glob("*.json")), initial)
+            self.assertEqual(helpers.host.staged, staged)
 
 
 if __name__ == "__main__":

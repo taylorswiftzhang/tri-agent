@@ -33,13 +33,17 @@ class Catalog(unittest.TestCase):
             0,
             str(Path(__file__).resolve().parents[1] / "plugins/tri-agent/skills/tri-dispatch/scripts"),
         )
-        with patch.dict(sys.modules):
-            sys.modules.pop("desktop", None)
-            sys.modules.pop("tri_sessions", None)
-            import desktop
-            import tri_sessions
+        modules = patch.dict(sys.modules)
+        modules.start()
+        self.addCleanup(modules.stop)
+        for name in ("desktop", "tri_sessions", "wb_sessions"):
+            sys.modules.pop(name, None)
+        import desktop
+        import tri_sessions
+        import wb_sessions
 
-            self.d, self.s = desktop, tri_sessions
+        self.d, self.s, self.w = desktop, tri_sessions, wb_sessions
+        self.assertEqual(self.w.SESSIONS, self.home / "data/tri-agent/workbuddy/sessions")
         self.assertEqual(self.s.HOME, self.home)
         self.assertTrue(self.d.HOME.is_relative_to(self.home))
         self.root = self.home / "中文项目"
@@ -133,7 +137,7 @@ class Catalog(unittest.TestCase):
         )
         self.assertEqual(result["matches"][0]["session"], ref["session"])
 
-    def dsh(self, title="实现", *, created=1700000000000, **values):
+    def legacy_dsh(self, title="实现", *, created=1700000000000, **values):
         uid = "session-" + str(uuid.uuid4())
         (self.dsh_home / "sessions" / "batch" / uid).mkdir(parents=True)
         path = self.dsh_home / "storages/session_projcache/sessions" / (uid + ".json")
@@ -144,26 +148,30 @@ class Catalog(unittest.TestCase):
         return dict(session=uid, title=title, cwd=str(self.root)), path
 
     def test_bad_dsh_cache_is_isolated_and_invalid_turns_never_look_idle(self):
-        good, _ = self.dsh()
-        self.dsh("无效边界", turnBoundary=[])
-        self.dsh("无效信息", sessionListMetadata=False)
-        self.dsh("坏编码\udc00")
-        _, broken = self.dsh("过深")
+        good, _ = self.legacy_dsh()
+        self.legacy_dsh("无效边界", turnBoundary=[])
+        self.legacy_dsh("无效信息", sessionListMetadata=False)
+        self.legacy_dsh("坏编码\udc00")
+        _, broken = self.legacy_dsh("过深")
         broken.write_text("[" * 2000 + "]" * 2000, encoding="utf8")
         with redirect_stderr(io.StringIO()) as err:
-            result = self.cli("--history", "dsh")
+            result = self.cli("--history", "legacy-dsh")
             self.assertEqual([r["session"] for r in result["matches"]], [good["session"]])
+            self.assertTrue(result["matches"][0]["blocked"])
+            self.assertEqual(result["matches"][0]["source"], "legacy-dsh")
             self.assertNotIn("坏编码", err.getvalue())
-            self.assertEqual(self.d.resolve("dsh", good)["session"], good["session"])
+            self.assertEqual(self.cli("--history", "dsh")["total"], 0)
+            with self.assertRaisesRegex(ValueError, "仅供查阅"):
+                self.d.resolve("dsh", good)
 
     def test_time_zero_compact_offsets_and_cross_day_order(self):
-        self.dsh("零点", sessionListMetadata={"lastPromptAt": 0})
-        self.dsh("翌日", created="2025-01-01T12:00:00.125+1400")
-        self.dsh("前日", created="2024-12-31T16:00:00.12-0600")
-        self.dsh("非法分钟", created="2025-01-02T01:00:00+01:60")
-        self.dsh("非法布尔值", created=True)
+        self.legacy_dsh("零点", sessionListMetadata={"lastPromptAt": 0})
+        self.legacy_dsh("翌日", created="2025-01-01T12:00:00.125+1400")
+        self.legacy_dsh("前日", created="2024-12-31T16:00:00.12-0600")
+        self.legacy_dsh("非法分钟", created="2025-01-02T01:00:00+01:60")
+        self.legacy_dsh("非法布尔值", created=True)
         with redirect_stderr(io.StringIO()):
-            rows = self.cli("--history", "dsh")["matches"]
+            rows = self.cli("--history", "legacy-dsh")["matches"]
         self.assertEqual([r["title"] for r in rows], ["翌日", "前日", "零点"])
         self.assertEqual(rows[0]["updated"], self.s.local_date("2024-12-31T22:00:00.125Z"))
         self.assertEqual(rows[-1]["updated"], self.s.local_date("1970-01-01T00:00:00Z"))
@@ -188,14 +196,15 @@ class Catalog(unittest.TestCase):
                 self.assertEqual(row["cwd"], "")
         valid = self.agy(links=[uri.replace(":/", "%3a/", 2).replace("file%3a", "file:")])
         self.assertEqual(self.d.resolve("agy", valid)["cwd"], str(self.root))
-        ref, cache = self.dsh()
+        ref, cache = self.legacy_dsh()
         for cwd in (r"\\server\share\project", r"\\?\C:\work", str(self.root / "..")):
             data = self.d.read(cache)
             data["record"]["identity"]["cwd"] = cwd
             self.d.write(cache, data)
             with self.subTest(cwd=cwd):
-                (row,) = self.s.dsh_index()
+                (row,) = self.s.legacy_dsh_index()
                 self.assertTrue(row["blocked"])
+                self.assertEqual(row["cwd"], "")
                 self.save(dsh=dict(ref, cwd=cwd))
                 with self.assertRaises(ValueError):
                     self.d.bindings_for_queue("测试")
@@ -212,14 +221,18 @@ class Catalog(unittest.TestCase):
             with self.subTest(ref=ref), self.assertRaises(ValueError):
                 self.d.resolve("agy", ref)
         self.assertEqual(self.d.resolve("agy", good)["session"], good["session"])
-        dsh, _ = self.dsh("开发")
-        self.dsh("开发", created="unknown")
-        with redirect_stderr(io.StringIO()), self.assertRaises(ValueError):
+        dsh = self.w.create("开发", self.root)
+        self.legacy_dsh("开发", created="unknown")
+        self.assertEqual(self.d.resolve("dsh", dsh)["session"], dsh["session"])
+        hidden = self.w.create("别名", self.root)
+        path = self.w.SESSIONS / (hidden["session"] + ".json")
+        self.d.write(path, dict(self.d.read(path), title="开发", updated="unknown"))
+        with self.assertRaisesRegex(ValueError, "索引不完整"):
             self.d.resolve("dsh", dsh)
 
     def test_check_project_reports_each_saved_worker_without_writing(self):
         agy = self.agy()
-        dsh, _ = self.dsh()
+        dsh = self.w.create("实现", self.root)
         self.save(agy=agy, dsh=dsh)
         before = self.binding.read_bytes()
         args = ("--projects", "--check", "--project", "测试")
@@ -243,7 +256,7 @@ class Catalog(unittest.TestCase):
 
     def test_unbind_needs_explicit_project_role_and_exact_current_id(self):
         agy = self.agy()
-        dsh, cache = self.dsh()
+        dsh, cache = self.legacy_dsh()
         self.save(agy=agy, dsh=dsh)
         before = self.binding.read_bytes()
         args = ("--unbind", "agy", "--project", "测试", "--id", agy["session"])
@@ -274,7 +287,9 @@ class Catalog(unittest.TestCase):
         result = self.cli(*args)
         self.assertFalse(result["published"])
         self.assertEqual(result["remaining"], ["dsh"])
-        self.assertEqual(self.d.bindings_for_queue("测试"), {"dsh": dsh})
+        self.assertEqual(self.d.bindings_for_queue("测试"), {})
+        self.assertEqual(self.cli("--projects")[0]["workers"], {"dsh": dsh})
+        self.assertFalse(self.d.check_project("测试")["workers"]["dsh"]["ok"])
         self.assertEqual(next(self.s.agy_index())["session"], agy["session"])
         with self.assertRaises(ValueError):
             self.cli(*args)
@@ -297,7 +312,7 @@ class Catalog(unittest.TestCase):
 
     def test_unbind_never_drops_a_worker_with_unreadable_title(self):
         ref = self.agy()
-        broken, _ = self.dsh()
+        broken, _ = self.legacy_dsh()
         broken["title"] = "错误\ud800"
         self.binding.parent.mkdir(parents=True, exist_ok=True)
         value = dict(project="测试", workers=dict(agy=ref, dsh=broken))

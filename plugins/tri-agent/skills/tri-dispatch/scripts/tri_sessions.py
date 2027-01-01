@@ -9,18 +9,61 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import tempfile
 from contextlib import contextmanager, closing
 from urllib.parse import unquote, urlsplit
 
 HOME = Path.home()
 STATE = Path(os.environ["LOCALAPPDATA"]) / "tri-agent/v2"
 UID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+_PREFIX = {"agy": "", "workbuddy": "wb-", "doubao": "db-", "dsh": "(?:wb|db)-"}
 
 
 def valid_id(key, value):
-    return isinstance(value, str) and bool(
-        re.fullmatch(("session-" if key == "dsh" else "") + UID, value)
+    """Only IDs usable for a new dispatch."""
+    return (
+        isinstance(key, str)
+        and key in _PREFIX
+        and isinstance(value, str)
+        and bool(re.fullmatch(_PREFIX[key] + UID, value))
     )
+
+
+def legacy_id(value):
+    return isinstance(value, str) and bool(re.fullmatch("session-" + UID, value))
+
+
+def record_id(key, value):
+    """Old job and binding records remain readable, never dispatchable."""
+    return valid_id(key, value) or (key == "dsh" and legacy_id(value))
+
+
+def read_unique(path):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("元数据包含重复字段")
+        return obj
+
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    except RecursionError:
+        raise ValueError("元数据嵌套过深") from None
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+    )
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def local_date(text):
@@ -100,7 +143,14 @@ def agy_index(sid=None, desktop=True, *, on_invalid=None):
                         raise ValueError("无效的工作目录列表")
                     cwd = _workspace_uri(workspaces[0]) if len(workspaces) == 1 else ""
                     stamp = local_date(date)
-                except (ValueError, TypeError, AttributeError, OverflowError, OSError, RecursionError):
+                except (
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    OverflowError,
+                    OSError,
+                    RecursionError,
+                ):
                     if on_invalid:
                         on_invalid(uid, title)
                     continue
@@ -124,7 +174,7 @@ def agy_index(sid=None, desktop=True, *, on_invalid=None):
         raise ValueError(f"Antigravity 本地索引不可用 {exc}") from None
 
 
-def dsh_index(sid=None, *, on_invalid=None):
+def legacy_dsh_index(sid=None, *, on_invalid=None):
     home = Path(os.environ.get("DSH_HOME") or HOME / ".dsh")
     if not home.is_absolute():
         raise ValueError("DSH_HOME 必须使用绝对路径")
@@ -133,7 +183,7 @@ def dsh_index(sid=None, *, on_invalid=None):
     paths = (home / "sessions").glob("*/" + (sid or "session-*"))
     for path in paths:
         uid = path.name
-        if not valid_id("dsh", uid) or not path.is_dir():
+        if not legacy_id(uid) or not path.is_dir():
             continue
         title = None
         try:
@@ -179,8 +229,8 @@ def dsh_index(sid=None, *, on_invalid=None):
                 title=title if isinstance(title, str) else "",
                 cwd=cwd,
                 updated=date,
-                source="dsh",
-                blocked=why,
+                source="legacy-dsh",
+                blocked=why or "旧会话仅供查阅，不能派发",
             )
         except (
             OSError,
@@ -199,8 +249,18 @@ def dsh_index(sid=None, *, on_invalid=None):
 def history(args):
     if args.history == "agy":
         rows = list(agy_index(desktop=True))
+    elif args.history == "legacy-dsh":
+        rows = list(legacy_dsh_index())
+    elif args.history in ("dsh", "workbuddy"):
+        from wb_sessions import index
+
+        rows = list(index())
+    elif args.history == "doubao":
+        from doubao_sessions import index
+
+        rows = list(index())
     else:
-        rows = list(dsh_index())
+        raise ValueError("未知会话来源")
 
     def match(row):
         return (

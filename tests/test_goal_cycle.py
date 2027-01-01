@@ -6,35 +6,17 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import goal_fixtures as fixtures
+
 
 def setUpModule():
-    global c, a, d, home
-    tmp = tempfile.TemporaryDirectory(prefix="tri-goal-")
-    unittest.addModuleCleanup(tmp.cleanup)
-    home = Path(tmp.name).resolve()
-    env = patch.dict(
-        os.environ,
-        LOCALAPPDATA=str(home / "data"),
-        USERPROFILE=str(home),
-        HOME=str(home),
-        DSH_HOME=str(home / ".dsh"),
-    )
-    env.start()
-    unittest.addModuleCleanup(env.stop)
-    sys.path.insert(
-        0, str(Path(__file__).resolve().parents[1] / "plugins/tri-agent/skills/tri-dispatch/scripts")
-    )
-    import cycle as c, autodispatch as a, desktop as d
-
-    if not all(
-        p.is_relative_to(home) for p in (c.BASE, a.ROOT, a.OUT, c.handoff.STORE, c.sessions.STATE)
-    ):
-        raise RuntimeError("Refuse to touch non-test files")
+    global c, a, d, home, host
+    c, a, d, home, host = fixtures.module_setup("tri-goal-")
 
 
 class GoalCycle(unittest.TestCase):
@@ -55,11 +37,10 @@ class GoalCycle(unittest.TestCase):
             targets={},
         )
         self.new_targets()
-        for key in c.ROLES:
-            d.write(
-                a.ROOT / (key + ".json"),
-                dict(key=key, version=3, available=True, instance=str(uuid.uuid4()), at=a.now()),
-            )
+        d.write(
+            a.ROOT / "agy.json",
+            dict(key="agy", version=3, available=True, instance=str(uuid.uuid4()), at=a.now()),
+        )
 
     def new_workspace(self):
         self.root = home / uuid.uuid4().hex
@@ -71,7 +52,7 @@ class GoalCycle(unittest.TestCase):
             self.plan["targets"][key] = dict(
                 title=key,
                 cwd=str(self.root),
-                session=("session-" if key == "dsh" else "") + str(uuid.uuid4()),
+                session=("wb-" if key == "dsh" else "") + str(uuid.uuid4()),
             )
 
     def start(self, **options):
@@ -89,17 +70,7 @@ class GoalCycle(unittest.TestCase):
         for name in row["scope"]["outputs"]:
             (self.root / name).write_text(job["id"])
         (Path(row["folder"]) / "reply.txt").write_text(row["token"] + "\nOK")
-        d.write(
-            a.ROOT / "receipts" / (job["id"] + "-" + key + ".json"),
-            dict(
-                id=job["id"],
-                key=key,
-                session=row["session"],
-                instance=row["instance"],
-                status="accepted",
-                started=a.now(),
-            ),
-        )
+        host.receipt(job, key)
 
     def judge(self, state=None):
         if state is None:
@@ -293,18 +264,48 @@ class GoalCycle(unittest.TestCase):
             c.poll(state, "dsh")
         self.assertEqual(state["phase"], "blocked")
 
+    def test_changed_workbuddy_delivery_before_first_poll_never_reaches_review(self):
+        for target in ("report.txt", "reply.txt"):
+            with self.subTest(target=target):
+                self.new_workspace()
+                state = self.start()
+                self.reply(state, "dsh")
+                job = d.read(self.job_path(state, "dsh"))
+                row = job["workers"]["dsh"]
+                if target == "report.txt":
+                    (self.root / target).write_text("different output")
+                else:
+                    (Path(row["folder"]) / target).write_text(row["token"] + "\ndifferent answer")
+                with patch.object(a, "submit") as submit:
+                    c.advance(state, 0)
+                submit.assert_not_called()
+                self.assertEqual(state["phase"], "blocked")
+                self.assertNotIn("agy_job", state["rounds"][-1])
+                self.assertNotIn("dsh_answer", state["rounds"][-1])
+
     def test_recover_validates_job_before_modifying_queue(self):
+        for key in c.ROLES:
+            with self.subTest(key=key):
+                self.new_workspace()
+                self.check_recovery_queue(key)
+
+    def check_recovery_queue(self, key):
         state = self.start()
+        if key == "agy":
+            self.reply(state, "dsh")
+            c.advance(state, 0)
+        self.assertEqual(state["phase"], "waiting_" + key)
         state.update(phase="blocked", reason="操作已中断")
         record = self.recovery(state, action="revise", prompt="补图表")
-        path = self.job_path(state, "dsh")
+        path = self.job_path(state, key)
         pending = a.ROOT / "pending" / path.name
         original = d.read(path)
+        released = host.released.copy()
         for field in ("id", "session", "title", "root", "verified_closed", "published"):
             with self.subTest(field=field):
                 job = copy.deepcopy(original)
                 if field in ("session", "title", "root"):
-                    job["workers"]["dsh"][field] = "wrong"
+                    job["workers"][key][field] = "wrong"
                 elif field == "published":
                     job[field] = False
                 else:
@@ -314,11 +315,17 @@ class GoalCycle(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c.recover(copy_state, record)
                 self.assertEqual(copy_state, state)
-                self.assertTrue(pending.is_file())
+                if key == "agy":
+                    self.assertTrue(pending.is_file())
+                else:
+                    self.assertFalse(pending.exists())
+                    self.assertEqual(released[original["id"]], state["targets"]["dsh"]["session"])
+                self.assertEqual(host.released, released)
                 self.assertEqual(job, d.read(path))
         d.write(path, original)
         c.recover(state, record)
         self.assertFalse(pending.exists())
+        self.assertEqual(host.released, released)
         self.assertEqual(d.read(path)["verified_closed"], state["id"])
         self.assertEqual(state["phase"], "implement")
 
@@ -356,8 +363,7 @@ class GoalCycle(unittest.TestCase):
         state = self.start()
         self.reply(state, "dsh")
         job = d.read(self.job_path(state, "dsh"))
-        path = a.ROOT / "receipts" / (job["id"] + "-dsh.json")
-        d.write(path, dict(d.read(path), status="claim"))
+        host.receipt(job, "dsh", "claim")
         reply = Path(job["workers"]["dsh"]["folder"]) / "reply.txt"
         os.utime(reply, (a.now() / 1000, a.now() / 1000 + 120))
         c.advance(state, 0)
@@ -417,6 +423,23 @@ class GoalCycle(unittest.TestCase):
             c, "publish", side_effect=AssertionError("duplicate dispatch")
         ), self.assertRaises(ValueError):
             self.cli(state, "--resume")
+
+    def test_resume_rejects_missing_or_changed_implementation_before_sending(self):
+        state = c.create(self.plan, None, 60)
+        self.assertEqual(
+            state["implementation"], dict(provider=fixtures.PROVIDER, model=fixtures.MODEL)
+        )
+        for field in ("provider", "model", None):
+            changed = copy.deepcopy(state)
+            if field:
+                changed["implementation"][field] = "changed"
+            else:
+                changed.pop("implementation")
+            c.save(changed)
+            with self.subTest(field=field), patch.object(c, "advance") as advance:
+                with self.assertRaises(ValueError):
+                    self.cli(changed, "--resume")
+                advance.assert_not_called()
 
     def test_show_repeated_review(self):
         state = self.judge()
@@ -636,15 +659,51 @@ class GoalCycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.decide(state, self.verdict(state))
 
-    def test_upgrade_validates_an_unlinked_legacy_inflight_prompt(self):
-        state = self.start()
+    def legacy_record(self, state, status):
+        # Reconstruct the old on-disk format only after a synthetic publication.
+        state.pop("implementation")
         state.pop("job_binding", None)
-        self.reply(state, "dsh")
+        session = "session-" + str(uuid.uuid4())
+        state["targets"]["dsh"]["session"] = session
+        c.save(state)
         job = d.read(self.job_path(state, "dsh"))
         job.pop("cycle", None)
         job.pop("managed", None)
+        row = job["workers"]["dsh"]
+        row["session"] = session
+        row.pop("provider")
+        row.pop("model")
         d.write(self.job_path(state, "dsh"), job)
-        task = Path(job["workers"]["dsh"]["folder"]) / "task.txt"
+        task = Path(row["folder"]) / "task.txt"
+        prompt = state["rounds"][-1]["dsh_prompt"]
+        task.write_text(
+            f"【Tri-Agent {job['id']}-dsh】原桌面会话的独立任务：{prompt} 工作区 {row['root']}。",
+            encoding="utf8",
+        )
+        d.write(
+            a.ROOT / "receipts" / (job["id"] + "-dsh.json"),
+            dict(
+                id=job["id"],
+                key="dsh",
+                session=session,
+                instance=row["instance"],
+                status=status,
+                started=a.now(),
+            ),
+        )
+        return task
+
+    def test_upgrade_validates_an_unlinked_legacy_inflight_prompt(self):
+        state = self.start()
+        self.reply(state, "dsh")
+        task = self.legacy_record(state, "accepted")
+        record = c.BASE / (state["id"] + ".json")
+        before = record.read_bytes()
+        self.assertEqual(self.cli(state)[1]["phase"], "waiting_dsh")
+        with patch.object(c, "advance") as advance, self.assertRaisesRegex(ValueError, "旧版"):
+            self.cli(state, "--resume")
+        advance.assert_not_called()
+        self.assertEqual(record.read_bytes(), before)
         original = task.read_bytes()
         task.write_bytes(original.replace("交付报告".encode(), "旧任务".encode()))
         probe = copy.deepcopy(state)
@@ -655,7 +714,31 @@ class GoalCycle(unittest.TestCase):
         self.assertEqual(state["phase"], "review")
 
     def test_checkpointed_but_unpublished_job_allows_only_explicit_recovery(self):
+        import wb_worker
+
         state = c.create(self.plan, None, 60)
+        with patch.object(wb_worker, "release", side_effect=OSError("failed pipe")), self.assertRaises(
+            OSError
+        ):
+            c.advance(state, 0)
+        c.advance(state, 0)
+        self.assertEqual(state["phase"], "blocked")
+        old = state["rounds"][-1]["dsh_job"]
+        self.assertIn(old, host.staged)
+        self.assertNotIn(old, host.released)
+        self.assertIs(d.read(self.job_path(state, "dsh"))["published"], False)
+        self.assertFalse((a.ROOT / "pending" / (old + ".json")).exists())
+        c.recover(state, self.recovery(state, action="revise", prompt="重新提交未发布的任务"))
+        self.assertEqual(state["phase"], "implement")
+        c.advance(state, 0)
+        self.assertNotEqual(state["rounds"][-1]["dsh_job"], old)
+        self.assertEqual(state["phase"], "waiting_dsh")
+        self.assertIn(state["rounds"][-1]["dsh_job"], host.released)
+
+    def test_checkpointed_but_unpublished_desktop_review_requires_recovery(self):
+        state = self.start()
+        self.reply(state, "dsh")
+        self.assertTrue(c.poll(state, "dsh"))
         write = d.write
 
         def interrupt(path, value):
@@ -667,13 +750,13 @@ class GoalCycle(unittest.TestCase):
             c.advance(state, 0)
         c.advance(state, 0)
         self.assertEqual(state["phase"], "blocked")
-        old = state["rounds"][-1]["dsh_job"]
+        old = state["rounds"][-1]["agy_job"]
         self.assertFalse((a.ROOT / "pending" / (old + ".json")).exists())
-        c.recover(state, self.recovery(state, action="revise", prompt="重新提交未发布的任务"))
-        self.assertEqual(state["phase"], "implement")
+        c.recover(state, self.recovery(state))
+        self.assertEqual(state["phase"], "review")
         c.advance(state, 0)
-        self.assertNotEqual(state["rounds"][-1]["dsh_job"], old)
-        self.assertEqual(state["phase"], "waiting_dsh")
+        self.assertNotEqual(state["rounds"][-1]["agy_job"], old)
+        self.assertEqual(state["phase"], "waiting_agy")
 
     def test_rechecking_a_previous_round_does_not_reopen_it(self):
         state = self.judge()
@@ -719,25 +802,9 @@ class GoalCycle(unittest.TestCase):
 
     def test_legacy_cycle_job_cannot_be_closed_as_standalone(self):
         state = self.start()
-        state.pop("job_binding", None)
-        c.save(state)
+        self.legacy_record(state, "failed")
         path = self.job_path(state, "dsh")
         job = d.read(path)
-        job.pop("cycle", None)
-        job.pop("managed", None)
-        d.write(path, job)
-        row = job["workers"]["dsh"]
-        d.write(
-            a.ROOT / "receipts" / (job["id"] + "-dsh.json"),
-            dict(
-                id=job["id"],
-                key="dsh",
-                session=row["session"],
-                instance=row["instance"],
-                status="failed",
-                started=a.now(),
-            ),
-        )
         with self.assertRaises(ValueError):
             a.close_unresolved(dict(job=job["id"], verified_idle=True, evidence="已核实"))
         self.assertNotIn("verified_closed", d.read(path))
@@ -751,6 +818,7 @@ class GoalCycle(unittest.TestCase):
         c.save(state)
         write = d.write
         existing_pending = set((a.ROOT / "pending").glob("*.json"))
+        staged = host.staged.copy()
 
         def stop_after_run(path, value):
             write(path, value)
@@ -760,6 +828,7 @@ class GoalCycle(unittest.TestCase):
         with patch.object(d, "write", side_effect=stop_after_run), self.assertRaises(KeyboardInterrupt):
             c.advance(state, 0)
         self.assertEqual(set((a.ROOT / "pending").glob("*.json")), existing_pending)
+        self.assertEqual(host.staged, staged)
         state = d.read(c.BASE / (state["id"] + ".json"))
         self.assertEqual(state["phase"], "implement")
         c.advance(state, 0)
@@ -787,6 +856,7 @@ class GoalCycle(unittest.TestCase):
             }
 
         before = ids()
+        staged = host.staged.copy()
         code, result = self.dry_run()
         self.assertEqual(code, 0)
         self.assertTrue(result["ok"])
@@ -794,14 +864,24 @@ class GoalCycle(unittest.TestCase):
         self.assertEqual(result["max_rounds"], 4)
         self.assertEqual(set(result["receivers"]), {"dsh", "agy"})
         self.assertNotIn("instance", result["receivers"]["dsh"])
+        self.assertEqual(result["receivers"]["dsh"]["provider"], fixtures.PROVIDER)
+        self.assertEqual(result["receivers"]["dsh"]["model"], fixtures.MODEL)
         self.assertEqual(result["outputs"], ["report.txt", "data.txt"])
         self.assertNotIn("id", result)
+        offline = dict(host.health(), ready=False, code="login_required")
+        with patch.object(a.wb, "health", return_value=offline):
+            code, result = self.dry_run()
+            self.assertNotEqual(code, 0)
+            self.assertFalse(result["published"])
+            self.assertEqual(result["receivers"]["dsh"]["code"], "login_required")
+            self.assertTrue(result["receivers"]["agy"]["ready"])
         (a.ROOT / "agy.json").unlink()
         code, result = self.dry_run()
         self.assertNotEqual(code, 0)
         self.assertFalse(result["published"])
         self.assertEqual(result["receivers"]["agy"]["code"], "missing")
         self.assertEqual(ids(), before)
+        self.assertEqual(host.staged, staged)
 
     def test_goal_preflight_detects_a_review_session_already_in_use(self):
         from types import SimpleNamespace

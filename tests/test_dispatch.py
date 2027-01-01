@@ -2,71 +2,26 @@
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import sqlite3
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "plugins/tri-agent/skills/tri-dispatch/scripts"
+with patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path]):
+    from queue_fixtures import MODEL, PROVIDER, REPORTED_MODEL, OfflineQueue
 
 
-class Dispatch(unittest.TestCase):
+class Dispatch(OfflineQueue):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory(prefix="tri-dispatch-")
-        self.addCleanup(scratch.cleanup)
-        self.home = Path(scratch.name).resolve()
-        self.root = self.home / "简易 项目"
-        self.root.mkdir()
-        env = patch.dict(
-            os.environ,
-            LOCALAPPDATA=str(self.home / "local"),
-            USERPROFILE=str(self.home),
-            DSH_HOME=str(self.home / ".dsh"),
-            HOME=str(self.home),
-        )
-        env.start()
-        self.addCleanup(env.stop)
-        sys.path.insert(0, str(SCRIPTS))
-        self.addCleanup(sys.path.remove, str(SCRIPTS))
-        import autodispatch as auto
-        import desktop, handoff, tri_sessions
-
-        self.a, self.d = auto, desktop
-        base = Path(os.environ["LOCALAPPDATA"]) / "tri-agent"
-        # Also isolate repeated cases when another suite already imported these modules.
-        for module, field, path in (
-            (tri_sessions, "HOME", self.home),
-            (tri_sessions, "STATE", base / "v2"),
-            (desktop, "HOME", base / "desktop"),
-            (handoff, "STORE", base / "desktop/handoffs"),
-            (auto, "ROOT", base / "v3"),
-            (auto, "OUT", base / "v3/runs"),
-        ):
-            guard = patch.object(module, field, path)
-            guard.start()
-            self.addCleanup(guard.stop)
-        self.ref = {}
-        for k in ("dsh", "agy"):
-            sid = ("session-" if k == "dsh" else "") + str(uuid.uuid4())
-            self.ref[k] = {"title": "测试 " + k, "session": sid, "cwd": str(self.root)}
-            self.beat(k)
-        dsh = self.home / ".dsh"
-        sid = self.ref["dsh"]["session"]
-        (dsh / "sessions" / "sample" / sid).mkdir(parents=True)
-        desktop.write(
-            dsh / "storages/session_projcache/sessions" / (sid + ".json"),
-            {
-                "record": {
-                    "identity": {"sessionId": sid, "cwd": str(self.root), "createdAt": 1700000000000},
-                    "rows": {"title": {"val": "测试 dsh"}},
-                }
-            },
-        )
+        super().setUp()
+        self.ref = {
+            "dsh": self.d.wb_sessions.create("测试 dsh", self.root),
+            "agy": dict(session=str(uuid.uuid4()), title="测试 agy", cwd=str(self.root)),
+        }
+        self.beat()
         db = self.home / ".gemini/antigravity/conversation_summaries.db"
         db.parent.mkdir(parents=True)
         with contextlib.closing(sqlite3.connect(db)) as conn:
@@ -87,14 +42,8 @@ class Dispatch(unittest.TestCase):
                 ),
             )
             conn.commit()
-        self.binding = desktop.HOME / "projects" / tri_sessions.project_file("demo").name
-        desktop.write(self.binding, {"project": "demo", "workers": self.ref})
-
-    def beat(self, key, **fields):
-        value = dict(key=key, version=3, available=True, at=self.a.now(), instance=str(uuid.uuid4()))
-        value.update(fields)
-        self.d.write(self.a.ROOT / (key + ".json"), value)
-        return value
+        self.binding = self.d.HOME / "projects" / self.a.sessions.project_file("demo").name
+        self.d.write(self.binding, {"project": "demo", "workers": self.ref})
 
     def issue(self, tasks=None, key="dsh", project=None, check=False, **kwargs):
         plan = {key: dict(self.ref[key], task="检查交付")} if tasks is None else tasks
@@ -103,21 +52,14 @@ class Dispatch(unittest.TestCase):
         )
 
     def assert_no_work(self):
+        self.stage.assert_not_called()
+        self.release.assert_not_called()
         for folder in (self.a.OUT, self.a.ROOT / "pending", self.root / ".tri-agent"):
             self.assertFalse(list(folder.glob("*")), folder.name)
 
     def reply(self, job, key="dsh", status="accepted", answer="done", **fields):
         row = job["workers"][key]
-        receipt = dict(
-            id=job["id"],
-            key=key,
-            instance=row["instance"],
-            session=row["session"],
-            started=self.a.now(),
-            status=status,
-        )
-        receipt.update(fields)
-        self.d.write(self.a.ROOT / "receipts" / (job["id"] + "-" + key + ".json"), receipt)
+        self.receipt(job, key, status, answer=answer, **fields)
         if answer is not None:
             (Path(row["folder"]) / "reply.txt").write_text(
                 row["token"] + "\n" + answer, encoding="utf-8"
@@ -132,10 +74,55 @@ class Dispatch(unittest.TestCase):
 
     def test_project_rejects_a_different_explicit_binding(self):
         original = self.d.read(self.binding)
-        original["workers"]["dsh"]["session"] = "session-" + str(uuid.uuid4())
+        original["workers"]["dsh"]["session"] = "wb-" + str(uuid.uuid4())
         self.d.write(self.binding, original)
         with self.assertRaises(ValueError):
             self.issue(project="demo")
+        self.assert_no_work()
+
+    def test_legacy_session_cannot_receive_new_tasks_even_if_bound(self):
+        legacy = dict(self.ref["dsh"], session="session-" + str(uuid.uuid4()))
+        self.d.write(self.binding, {"project": "demo", "workers": dict(self.ref, dsh=legacy)})
+        for check in (True, False):
+            with self.subTest(check=check, project=None), self.assertRaisesRegex(
+                ValueError, "旧|WorkBuddy"
+            ):
+                self.issue({"dsh": dict(legacy, task="test")}, check=check)
+            with self.subTest(check=check, project="demo"), self.assertRaisesRegex(ValueError, "绑定"):
+                self.issue({"dsh": {"task": "test"}}, project="demo", check=check)
+        self.health.assert_not_called()
+        self.assert_no_work()
+
+    def test_workbuddy_json_alias_selects_one_role_and_rejects_ambiguous_plans(self):
+        path = self.home / "plan.json"
+        args = SimpleNamespace(plan=path, project="demo", ttl=60, check=True)
+        task = {"task": "只复核指定内容"}
+        self.d.write(path, {"workbuddy": task})
+        result = self.a.submit(args)
+        self.assertTrue(result["ok"])
+        self.assertEqual(set(result["targets"]), {"dsh"})
+        self.assertEqual(result["targets"]["dsh"]["session"], self.ref["dsh"]["session"])
+        self.d.write(path, {"dsh": task, "workbuddy": task})
+        with self.assertRaises(ValueError):
+            self.a.submit(args)
+        path.write_text('{"workbuddy":{"task":"first"},"workbuddy":{"task":"second"}}', encoding="utf8")
+        with self.assertRaises(ValueError):
+            self.a.submit(args)
+        self.assert_no_work()
+
+    def test_legacy_heartbeat_cannot_authorize_workbuddy_dispatch(self):
+        self.d.write(
+            self.a.ROOT / "dsh.json",
+            dict(key="dsh", version=3, available=True, instance=str(uuid.uuid4()), at=self.a.now()),
+        )
+        self.wb_info.update(ready=False, code="login_required")
+        self.wb_info.pop("instance")
+        for check in (True, False):
+            with self.subTest(check=check):
+                result = self.issue(check=check)
+                self.assertFalse(result["ok"])
+                self.assertFalse(result["published"])
+                self.assertEqual(result["receivers"]["dsh"]["code"], "login_required")
         self.assert_no_work()
 
     def test_plan_is_reusable_after_resolution(self):
@@ -176,11 +163,11 @@ class Dispatch(unittest.TestCase):
         )
 
     def test_receiver_health_explains_offline_state_and_invalid_clock(self):
-        path = self.a.ROOT / "dsh.json"
+        path = self.a.ROOT / "agy.json"
         path.unlink()
-        self.assertEqual(self.a.health("dsh").get("code"), "missing")
+        self.assertEqual(self.a.health("agy").get("code"), "missing")
         path.write_text("{")
-        self.assertEqual(self.a.health("dsh").get("code"), "invalid")
+        self.assertEqual(self.a.health("agy").get("code"), "invalid")
         for fields, reason in (
             ({"at": self.a.now() - 17000}, "stale"),
             ({"at": self.a.now() + 60000}, "clock_skew"),
@@ -190,26 +177,23 @@ class Dispatch(unittest.TestCase):
             ({"available": False}, "unavailable"),
         ):
             with self.subTest(fields=fields):
-                self.beat("dsh", **fields)
-                state = self.a.health("dsh")
+                self.beat(**fields)
+                state = self.a.health("agy")
                 self.assertFalse(state["ready"])
                 self.assertEqual(state.get("code"), reason)
                 self.assertNotIn("instance", state)
-        self.beat("dsh", routesLimit=4194304)
-        info = self.a.health("dsh")
+        self.beat(routesLimit=4194304)
+        info = self.a.health("agy")
         self.assertTrue(info["ready"])
         self.assertEqual(info.get("routes_limit"), 4194304)
-        self.beat("dsh", routesLimit=1 << 32)
-        self.assertLessEqual(self.a.health("dsh")["routes_limit"], 4194304)
+        self.beat(routesLimit=1 << 32)
+        self.assertLessEqual(self.a.health("agy")["routes_limit"], 4194304)
         self.assert_no_work()
 
     def test_route_capacity_checked_in_bytes_before_any_task_is_created(self):
         path = self.a.ROOT / "routes.json"
         routes = {
-            "dsh": {
-                ("session-" + str(uuid.uuid4())): {"title": "分析" * 50, "cwd": str(self.root)}
-                for _ in range(150)
-            }
+            "agy": {str(uuid.uuid4()): {"title": "分析" * 50, "cwd": str(self.root)} for _ in range(150)}
         }
         self.d.write(path, routes)
         original = path.read_bytes()
@@ -217,21 +201,20 @@ class Dispatch(unittest.TestCase):
         self.assertLess(len(original.decode("utf-8")), 64000)
         for check in (True, False):
             with self.subTest(check=check), self.assertRaisesRegex(ValueError, "路由"):
-                self.issue(check=check)
+                self.issue(key="agy", check=check)
         self.assert_no_work()
         self.assertEqual(path.read_bytes(), original)
-        self.beat("dsh", routesLimit=4194304)
-        self.beat("agy", routesLimit=4194304)
-        self.assertTrue(self.issue(check=True)["ok"])
-        self.assertTrue(self.issue()["published"])
-        self.assertEqual(len(self.d.read(path)["dsh"]), 151)
+        self.beat(routesLimit=4194304)
+        self.assertTrue(self.issue(key="agy", check=True)["ok"])
+        self.assertTrue(self.issue(key="agy")["published"])
+        self.assertEqual(len(self.d.read(path)["agy"]), 151)
 
     def test_invalid_routes_never_stage_work(self):
         path = self.a.ROOT / "routes.json"
-        for malformed in ([], {"dsh": []}, {"other": {}}):
+        for malformed in ([], {"agy": []}, {"other": {}}):
             self.d.write(path, malformed)
             with self.subTest(malformed=malformed), self.assertRaisesRegex(ValueError, "路由"):
-                self.issue(check=True)
+                self.issue(key="agy", check=True)
         self.assert_no_work()
 
     def test_dispatch_cutoff_never_exceeds_reply_deadline(self):
@@ -241,10 +224,10 @@ class Dispatch(unittest.TestCase):
         with patch.object(self.a.handoff, "now", return_value=when), patch.object(
             self.a, "now", return_value=int(when.timestamp() * 1000)
         ):
-            self.beat("dsh")
+            self.beat()
             job = self.a.submit(
                 SimpleNamespace(ttl=30, project=None, check=False),
-                tasks={"dsh": dict(self.ref["dsh"], task="work")},
+                tasks={"agy": dict(self.ref["agy"], task="work")},
             )
         cutoff = int(dt.datetime.fromisoformat(job["expires"]).timestamp() * 1000)
         self.assertLessEqual(job["deadline"], cutoff)
@@ -252,12 +235,11 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(request["until"], job["deadline"])
 
     def test_preflight_measures_the_complete_serialized_request(self):
-        row = dict(self.ref["dsh"], title="新" * 24000, key="dsh")
+        row = dict(self.ref["agy"], title="新" * 24000, key="agy")
         with patch.object(self.d, "resolve", return_value=row):
-            self.beat("dsh", routesLimit=4194304)
-            self.beat("agy", routesLimit=4194304)
+            self.beat(routesLimit=4194304)
             with self.assertRaisesRegex(ValueError, "长度|过长|容量"):
-                self.issue(check=True)
+                self.issue(key="agy", check=True)
         self.assert_no_work()
 
     def test_incompatible_or_too_long_review_is_rejected_before_staging(self):
@@ -299,15 +281,10 @@ class Dispatch(unittest.TestCase):
 
     def test_failed_publish_after_cycle_checkpoint_can_be_reconciled(self):
         ids = []
-        write = self.d.write
-
-        def interrupt(path, data):
-            if path.parent == self.a.ROOT / "pending":
-                raise OSError("disk offline")
-            write(path, data)
-
-        with patch.object(self.d, "write", side_effect=interrupt), self.assertRaises(OSError):
+        self.stage.side_effect = OSError("workbuddy staging failed")
+        with self.assertRaisesRegex(OSError, "workbuddy staging failed"):
             self.issue(before_publish=ids.append)
+        self.release.assert_not_called()
         self.assertEqual(len(ids), 1)
         job = self.d.read(self.a.OUT / (ids[0] + ".json"))
         self.assertFalse(job["published"])
@@ -357,14 +334,60 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(job["workers"]["dsh"].get("changed_inputs"), ["terms.txt"])
 
     def test_reply_file_does_not_end_the_wait_before_receiver_acknowledgement(self):
+        job = self.issue(key="agy")
+        self.reply(job, key="agy", status="claim")
+        self.assertFalse(self.a.check(job))
+        self.assertFalse(job["ok"])
+        self.assertTrue((self.a.ROOT / "pending" / (job["id"] + ".json")).is_file())
+        self.reply(job, key="agy", status="accepted")
+        self.assertTrue(self.a.check(job))
+        self.assertTrue(job["ok"])
+
+    def test_workbuddy_claim_and_untrusted_receipt_cannot_accept_a_reply(self):
         job = self.issue()
         self.reply(job, status="claim")
         self.assertFalse(self.a.check(job))
         self.assertFalse(job["ok"])
-        self.assertTrue((self.a.ROOT / "pending" / (job["id"] + ".json")).is_file())
-        self.reply(job, status="accepted")
+        self.assertEqual(job["workers"]["dsh"]["delivery"], "claim")
+        self.assertFalse((self.a.ROOT / "pending").exists())
+        path, good = self.receipt(job, "dsh", mode="resume")
+        for key, invalid in (
+            ("mode", "start"),
+            ("provider", "other"),
+            ("model", "other"),
+            ("reported_model", "deepseek-v4.1-flash-paid"),
+        ):
+            for broken in (dict(good, **{key: invalid}), {k: v for k, v in good.items() if k != key}):
+                with self.subTest(field=key, value=broken.get(key)):
+                    self.d.write(path, broken)
+                    with self.assertRaises(ValueError):
+                        self.a.check(job)
+                    self.assertFalse(job["ok"])
+                    self.assertEqual(job["workers"]["dsh"]["delivery"], "claim")
+        self.d.write(path, good)
         self.assertTrue(self.a.check(job))
         self.assertTrue(job["ok"])
+        self.assertEqual(job["workers"]["dsh"]["workbuddy_mode"], "resume")
+        self.assertEqual(job["workers"]["dsh"]["reported_model"], REPORTED_MODEL)
+
+    def test_workbuddy_rejects_changed_reply_before_first_collection(self):
+        job = self.issue()
+        self.reply(job, answer="原始答复")
+        row = job["workers"]["dsh"]
+        (Path(row["folder"]) / "reply.txt").write_bytes((row["token"] + "\n替换答复").encode())
+        self.assertTrue(self.a.check(job))
+        self.assertFalse(job["ok"])
+        self.assertEqual(row["status"], "changed_after_receipt")
+
+    def test_workbuddy_rejects_changed_artifact_before_first_collection(self):
+        job = self.issue({"dsh": dict(self.ref["dsh"], task="更新", outputs=["result.txt"])})
+        output = self.root / "result.txt"
+        output.write_bytes("签收时内容".encode())
+        self.reply(job)
+        output.write_bytes("不同内容".encode())
+        self.assertTrue(self.a.check(job))
+        self.assertFalse(job["ok"])
+        self.assertEqual(job["workers"]["dsh"]["status"], "changed_after_receipt")
 
     def test_malformed_and_future_receipts_are_not_success_or_crashes(self):
         job = self.issue()
@@ -476,22 +499,28 @@ class Dispatch(unittest.TestCase):
         source.write_text("before")
         job = self.issue({"dsh": dict(self.ref["dsh"], task="review", inputs=["spec.txt"])})
         job.pop("managed")
-        job["workers"]["dsh"].pop("readonly")
+        row = job["workers"]["dsh"]
+        row["session"] = "session-" + str(uuid.uuid4())
+        for key in ("provider", "model", "readonly"):
+            row.pop(key)
         self.reply(job)
         source.write_text("changed")
         self.assertTrue(self.a.check(job))
         self.assertFalse(job["ok"])
-        self.assertEqual(job["workers"]["dsh"].get("unverified_inputs"), ["spec.txt"])
+        self.assertEqual(row["delivery"], "accepted")
+        self.assertEqual(row.get("unverified_inputs"), ["spec.txt"])
 
     def test_health_distinguishes_loaded_receivers_without_exposing_instance_ids(self):
-        info = self.beat("dsh", receiverVersion="3.2.0")
+        info = self.beat(receiverVersion="3.2.0")
         with patch.object(sys, "argv", ["autodispatch.py", "--health"]), contextlib.redirect_stdout(
             io.StringIO()
         ) as out:
             self.assertEqual(self.a.main(), 0)
         visible = json.loads(out.getvalue())["receivers"]
-        self.assertEqual(visible["dsh"].get("receiver_version"), "3.2.0")
-        self.assertIsNone(visible["agy"].get("receiver_version"))
+        self.assertEqual(visible["agy"].get("receiver_version"), "3.2.0")
+        self.assertEqual(visible["dsh"]["provider"], PROVIDER)
+        self.assertEqual(visible["dsh"]["model"], MODEL)
+        self.assertNotIn(self.wb_info["instance"], out.getvalue())
         self.assertNotIn(info["instance"], out.getvalue())
 
 

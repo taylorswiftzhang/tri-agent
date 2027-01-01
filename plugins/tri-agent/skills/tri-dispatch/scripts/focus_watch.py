@@ -51,25 +51,25 @@ apps = {
 }
 # This optional local path is used only for comparing executable names. Never run it.
 def diagnostic_path():
-    if os.environ.get("TRI_AGENT_DSH_EXE"):
-        return os.environ["TRI_AGENT_DSH_EXE"]
+    if os.environ.get("TRI_AGENT_WORKBUDDY_EXE"):
+        return os.environ["TRI_AGENT_WORKBUDDY_EXE"]
     base = Path(os.environ["LOCALAPPDATA"])
-    settings = base / "tri-agent/focus/dsh-path.txt"
+    settings = base / "tri-agent/focus/workbuddy-path.txt"
     try:
         if settings.is_file() and not settings.is_symlink() and settings.stat().st_size <= 8192:
             value = settings.read_text("utf-8-sig").strip()
             if (
                 Path(value).is_absolute()
-                and Path(value).name.casefold() == "deepseek harness.exe"
+                and Path(value).name.casefold() == "workbuddy-app.exe"
                 and not any(ord(c) < 32 for c in value)
             ):
                 return value
     except (OSError, UnicodeError):
         pass
-    return str(base / "Programs/DeepSeek Harness/DeepSeek Harness.exe")
+    return str(base / "Programs/WorkBuddy/WorkBuddy-app.exe")
 
 
-apps[os.path.normcase(diagnostic_path())] = "dsh"
+apps[os.path.normcase(diagnostic_path())] = "workbuddy"
 
 
 def describe(hwnd):
@@ -113,11 +113,11 @@ def stamp(t=None):
 
 
 def watched(x):
-    return x["app"] in ("agy", "dsh")
+    return x["app"] in ("agy", "workbuddy")
 
 
 def monitor(seconds, output):
-    counts = {"agy": 0, "dsh": 0, "other": 0, "unknown": 0}
+    counts = {"agy": 0, "workbuddy": 0, "other": 0, "unknown": 0}
     events = []
     state = dict(
         start=stamp(),
@@ -227,5 +227,5 @@ if __name__ == "__main__":
     if output.exists() or output.with_suffix(".stop").exists():
         ap.error("请换用新的记录名")
     if not all(os.path.isabs(p) and os.path.isfile(p) for p in apps):
-        ap.error("请检查 Antigravity 安装目录，并把 TRI_AGENT_DSH_EXE 设为 DeepSeek Harness.exe 的绝对路径")
+        ap.error("请检查 Antigravity 安装目录，并把 TRI_AGENT_WORKBUDDY_EXE 设为 WorkBuddy-app.exe 的绝对路径")
     monitor(opt.seconds, output)

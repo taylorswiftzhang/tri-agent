@@ -1,43 +1,19 @@
 """Offline goal iterations with synthetic workspaces, receivers and replies."""
 import copy
-import os
 from pathlib import Path
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import goal_fixtures as fixtures
+
 
 def setUpModule():
-    global c, a, d, home
-    tmp = tempfile.TemporaryDirectory(prefix="tri-iterations-")
-    unittest.addModuleCleanup(tmp.cleanup)
-    home = Path(tmp.name).resolve()
-    env = patch.dict(
-        os.environ,
-        USERPROFILE=str(home),
-        HOME=str(home),
-        LOCALAPPDATA=str(home / "local"),
-        APPDATA=str(home / "roaming"),
-        DSH_HOME=str(home / ".dsh"),
-        CODEX_HOME=str(home / ".codex"),
-        ANTIGRAVITY_EXECUTABLE_DATA_DIR=str(home / "agy"),
-        TRI_AGENT_DSH_EXE="",
-    )
-    env.start()
-    unittest.addModuleCleanup(env.stop)
-    sys.path.insert(
-        0, str(Path(__file__).resolve().parents[1] / "plugins/tri-agent/skills/tri-dispatch/scripts")
-    )
-    import cycle as c, autodispatch as a, desktop as d
-
-    if not all(
-        p.resolve().is_relative_to(home)
-        for p in (c.BASE, a.ROOT, a.OUT, c.handoff.STORE, c.sessions.STATE, d.HOME)
-    ):
-        raise RuntimeError("Refuse non-test paths")
+    global c, a, d, home, host
+    c, a, d, home, host = fixtures.module_setup("tri-iterations-")
 
 
 class Iterations(unittest.TestCase):
@@ -57,8 +33,10 @@ class Iterations(unittest.TestCase):
             self.plan["targets"][key] = dict(
                 title=key,
                 cwd=str(self.root),
-                session=("session-" if key == "dsh" else "") + str(uuid.uuid4()),
+                session=("wb-" if key == "dsh" else "") + str(uuid.uuid4()),
             )
+            if key == "dsh":
+                continue
             d.write(
                 a.ROOT / (key + ".json"),
                 dict(key=key, version=3, available=True, instance=str(uuid.uuid4()), at=a.now()),
@@ -98,17 +76,7 @@ class Iterations(unittest.TestCase):
         for name in item["scope"]["outputs"]:
             (self.root / name).write_text(job["id"])
         (Path(item["folder"]) / "reply.txt").write_text(item["token"] + "\n" + answer, encoding="utf-8")
-        d.write(
-            a.ROOT / "receipts" / (job["id"] + "-" + key + ".json"),
-            dict(
-                id=job["id"],
-                key=key,
-                session=item["session"],
-                instance=item["instance"],
-                status="accepted",
-                started=a.now(),
-            ),
-        )
+        host.receipt(job, key)
 
     def judge(self, state=None, answer="实现说明", **options):
         if state is None:
@@ -148,6 +116,10 @@ class Iterations(unittest.TestCase):
             ("dsh", "scope"),
             ("dsh", "artifacts"),
             ("dsh", "readonly"),
+            ("dsh", "model"),
+            ("dsh", "provider"),
+            ("dsh", "reported_model"),
+            ("dsh", "workbuddy_mode"),
             ("agy", "scope"),
             ("agy", "artifacts"),
             ("agy", "readonly"),
@@ -159,8 +131,14 @@ class Iterations(unittest.TestCase):
                 item = job["workers"][key]
                 if field == "scope":
                     item[field]["inputs"].pop()
-                else:
+                elif field in ("artifacts", "readonly"):
                     item[field]["code"] = "wrong digest"
+                elif field == "reported_model":
+                    item[field] = fixtures.MODEL
+                elif field == "workbuddy_mode":
+                    item[field] = "resume"
+                else:
+                    item[field] = "wrong"
                 d.write(path, job)
                 try:
                     with self.assertRaises(ValueError):

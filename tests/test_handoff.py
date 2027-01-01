@@ -1,52 +1,24 @@
 """Windows 离线交接检查，只使用临时项目和模拟的桌面元数据。"""
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 import io
 import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import patch
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "plugins/tri-agent/skills/tri-dispatch/scripts"
+with patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path]):
+    from queue_fixtures import OfflineQueue
 
 
-class HandoffTests(unittest.TestCase):
+class HandoffTests(OfflineQueue):
     def setUp(self):
-        stack = ExitStack()
-        self.addCleanup(stack.close)
-        home = Path(
-            stack.enter_context(tempfile.TemporaryDirectory(prefix="tri-agent-handoff-"))
-        ).resolve()
-        stack.enter_context(
-            patch.dict(
-                os.environ,
-                USERPROFILE=str(home),
-                HOME=str(home),
-                LOCALAPPDATA=str(home / "data"),
-                DSH_HOME=str(home / ".dsh"),
-                APPDATA=str(home / "roaming"),
-                NODE_OPTIONS="",
-            )
-        )
-        stack.enter_context(patch.dict(sys.modules))
-        for name in ("handoff", "desktop", "tri_sessions", "autodispatch"):
-            sys.modules.pop(name, None)
-        paths = sys.path[:]
-        stack.callback(lambda: sys.path.__setitem__(slice(None), paths))
-        sys.path.insert(0, str(SCRIPTS))
-        import handoff
-
-        self.h = handoff
-        self.assertEqual(handoff.sessions.HOME, home)
-        self.assertTrue(handoff.STORE.is_relative_to(home))
-        self.root = home / "project"
-        self.root.mkdir()
-        self.args = SimpleNamespace(plan=home / "plan.json", ttl=60)
+        super().setUp()
+        self.args = SimpleNamespace(plan=self.home / "plan.json", ttl=60)
         self.tasks = {
             "agy": dict(
                 session=str(uuid.uuid4()),
@@ -55,9 +27,9 @@ class HandoffTests(unittest.TestCase):
                 task="测试",
             )
         }
-        self.resolve = stack.enter_context(
+        self.resolve = self.stack.enter_context(
             patch.object(
-                handoff.desktop,
+                self.d,
                 "resolve",
                 side_effect=lambda key, spec: {n: spec[n] for n in ("session", "title", "cwd")},
             )
@@ -252,7 +224,7 @@ class HandoffTests(unittest.TestCase):
 
     def test_second_target_collision_preserves_existing_data(self):
         uid = "1" * 10
-        self.tasks["dsh"] = dict(self.tasks["agy"], session="session-" + self.tasks["agy"]["session"])
+        self.tasks["dsh"] = dict(self.tasks["agy"], session="wb-" + self.tasks["agy"]["session"])
         existing = self.root / ".tri-agent" / (uid + "-dsh")
         existing.mkdir(parents=True)
         keep = existing / "task.txt"
@@ -344,9 +316,8 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(auto.OUT.is_relative_to(self.root.parent))
         self.args.project = None
         self.args.check = False
-        instance = str(uuid.uuid4())
-        with patch.object(auto, "health", return_value={"ready": True, "instance": instance}):
-            data = auto.submit(self.args, tasks=self.tasks)
+        self.beat()
+        data = auto.submit(self.args, tasks=self.tasks)
         self.assertTrue(data["published"])
         self.assertTrue((auto.OUT / (data["id"] + ".json")).is_file())
         task = Path(data["workers"]["agy"]["folder"]) / "task.txt"
@@ -356,6 +327,24 @@ class HandoffTests(unittest.TestCase):
         job, worker, _ = self.submit()
         self.assertIn("launch", worker)
         self.assertEqual(self.h.desktop.read(self.h.STORE / (job["id"] + ".json")), job)
+
+    def test_automatic_workbuddy_task_has_no_manual_handoff_or_pending_message(self):
+        request = dict(self.tasks["agy"], session="wb-" + str(uuid.uuid4()))
+        self.args.project = None
+        self.args.check = False
+        job = self.a.submit(self.args, tasks={"dsh": request})
+        row = job["workers"]["dsh"]
+        self.assertTrue(job["published"])
+        self.assertNotIn("launch", row)
+        self.assertFalse(self.h.STORE.exists())
+        self.assertFalse((self.a.ROOT / "pending").exists())
+        self.assertFalse((self.a.ROOT / "routes.json").exists())
+        self.assertEqual(
+            (Path(row["folder"]) / "task.txt").read_text(encoding="utf-8"), request["task"]
+        )
+        self.stage.assert_called_once()
+        self.assertEqual(self.stage.call_args.args[0], job["id"])
+        self.release.assert_called_once_with(self.stage.return_value, job, request["task"], None)
 
     def test_mismatched_locked_target_is_rejected_before_writing(self):
         target = self.resolve("agy", self.tasks["agy"])
@@ -469,21 +458,10 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(auto.ROOT.is_relative_to(self.root.parent))
         self.args.project = None
         self.args.check = False
-        instance = str(uuid.uuid4())
-        with patch.object(auto, "health", return_value={"ready": True, "instance": instance}):
-            job = auto.submit(self.args, tasks=self.tasks)
+        self.beat()
+        job = auto.submit(self.args, tasks=self.tasks)
         worker = job["workers"]["agy"]
-        self.h.desktop.write(
-            auto.ROOT / "receipts" / (job["id"] + "-agy.json"),
-            dict(
-                key="agy",
-                id=job["id"],
-                instance=instance,
-                session=worker["session"],
-                status="accepted",
-                started=auto.now(),
-            ),
-        )
+        self.receipt(job, "agy")
         reply = Path(worker["folder"]) / "reply.txt"
         reply.write_bytes((worker["token"] + "\nB").encode())
         with patch.object(self.h.time, "time_ns", return_value=reply.stat().st_mtime_ns):
